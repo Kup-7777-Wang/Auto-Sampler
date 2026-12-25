@@ -59,22 +59,26 @@ internal static class SequenceGridEditing
             rows[i].Number = i + 1;
     }
 
-    public static void Insert<T>(DataGrid grid, ObservableCollection<T> rows, int count,
-        Action<T> attach) where T : SequenceRow, new()
+    public static bool Insert<T>(DataGrid grid, ObservableCollection<T> rows, int count,
+        Func<T?, T> create, Action<T> attach) where T : SequenceRow
     {
-        Commit(grid);
-        var index = grid.CurrentItem is T current ? rows.IndexOf(current) + 1 : rows.Count;
-        var first = new T();
+        if (!Commit(grid))
+            return false;
+
+        var source = SequenceTableView.ViewedCell(grid).Item as T;
+        var index = source is null ? rows.Count : rows.IndexOf(source) + 1;
+        var first = create(source);
         rows.Insert(index, first);
         attach(first);
-        for (var i = 1; i < count; i++)
+        for (var offset = 1; offset < count; offset++)
         {
-            var row = new T();
-            rows.Insert(index + i, row);
+            var row = create(source);
+            rows.Insert(index + offset, row);
             attach(row);
         }
         Renumber(rows);
         FocusSampleName(grid, first);
+        return true;
     }
 
     public static void FocusSampleName(DataGrid grid, SequenceRow row)

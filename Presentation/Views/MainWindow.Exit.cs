@@ -1,8 +1,10 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Windows;
-using System.Windows.Controls;
+
 using System.Windows.Threading;
 using Autosampler.Domain.Methods;
+using Autosampler.Infrastructure.Devices.As160;
 using Autosampler.Presentation.Controls;
 
 namespace Autosampler.Presentation.Views;
@@ -10,7 +12,9 @@ namespace Autosampler.Presentation.Views;
 public partial class MainWindow
 {
 
-    private Task<bool>? _injectionRunTask;
+    private readonly CancellationTokenSource _shutdown = new();
+    private Task? _sequenceRunTask;
+    private Task? _deviceRecoveryTask;
     private bool _exitInProgress;
     private bool _exitApproved;
     private MethodDraft _savedMethodDraft;
@@ -41,78 +45,49 @@ public partial class MainWindow
     {
         try
         {
-            if (_serialSettingsOpen)
+            if (_serialSettingsOpen || _diagnosticsOpen)
                 return;
 
-            if (_recoveringAs160 || _as160Device is { NeedsRecovery: true } && _running is null)
-            {
-                ShowExitFailure("设备尚未确认恢复空闲，请先完成停止并恢复。");
-                return;
-            }
-
-            var confirmed = false;
-            if (_running is not null)
-            {
-                var run = _injectionRunTask;
-                if (!UsesSimulation)
-                {
-                    ConfirmationDialog.Show(this, "退出确认", "当前设备正在执行序列，请先停止运行后再退出。",
-                        "IconExit", "IconWarning",
-                        new ConfirmationAction(ConfirmationResult.Cancel, "我知道了", WorkbenchDialogTone.Primary));
-                    return;
-                }
-
-                if (ConfirmationDialog.Show(this, "退出确认",
-                        "当前正在执行模拟序列，退出将终止模拟运行。\n确定要退出软件吗？", "IconExit", "IconWarning",
-                        new(ConfirmationResult.Cancel, "取消", WorkbenchDialogTone.Normal),
-                        new(ConfirmationResult.Confirm, "停止并退出", WorkbenchDialogTone.Danger)) != ConfirmationResult.Confirm)
-                    return;
-
-                confirmed = true;
-                if (_running is not null)
-                    StopInjectionRun();
-                if (run is null || !await run || _running is not null)
-                {
-                    ShowExitFailure(StatusLine.Text.StartsWith("序列异常", StringComparison.Ordinal)
-                        ? StatusLine.Text : "模拟序列未能正常停止，请查看运行状态后重试。");
-                    return;
-                }
-            }
-
-            if (!TryCommitExitEdits())
-                return;
-
+            var editsCommitted = TryCommitSequenceEdits();
             var methodDirty = CaptureMethodDraft() != _savedMethodDraft;
             var changes = new List<string>();
             if (_injectionDirty) changes.Add("进样序列");
             if (_dilutionDirty) changes.Add("稀释序列");
             if (methodDirty) changes.Add("进样器方法");
 
-            if (changes.Count != 0)
+            var notices = ExitNotices();
+            if (!editsCommitted)
+                notices.Add("当前单元格的编辑尚未提交。");
+            if (changes.Count > 0)
+                notices.Add($"未保存的修改：{string.Join("、", changes)}。");
+            notices.Add("确定要退出离子色谱进样工作台吗？");
+
+            var actions = new List<ConfirmationAction>
             {
-                var choice = ConfirmationDialog.Show(this, "退出确认",
-                    "当前存在未保存的修改，是否保存后退出？\n\n" +
-                    string.Join("\n", changes.Select(item => $"· {item}")), "IconExit", "IconWarning",
-                    new(ConfirmationResult.Cancel, "取消", WorkbenchDialogTone.Normal),
-                    new(ConfirmationResult.Discard, "不保存退出", WorkbenchDialogTone.Normal),
-                    new(ConfirmationResult.Save, "保存并退出", WorkbenchDialogTone.Primary));
-                if (choice == ConfirmationResult.Cancel)
-                    return;
-                if (choice == ConfirmationResult.Save &&
-                    ((_injectionDirty && !SaveSequence(true, false)) ||
-                     (_dilutionDirty && !SaveSequence(false, false)) ||
-                     (methodDirty && !TrySaveMethodEditor())))
-                    return;
+                new(ConfirmationResult.Cancel, "取消", WorkbenchDialogTone.Normal)
+            };
+            if (changes.Count == 0)
+            {
+                actions.Add(new(ConfirmationResult.Confirm, "确认退出", WorkbenchDialogTone.Primary));
             }
-            else if (!confirmed && ConfirmationDialog.Show(this, "退出确认",
-                         "确定要退出离子色谱进样工作台吗？", "IconExit", "IconQuestion",
-                         new(ConfirmationResult.Cancel, "取消", WorkbenchDialogTone.Normal),
-                         new(ConfirmationResult.Confirm, "确认退出", WorkbenchDialogTone.Primary)) != ConfirmationResult.Confirm)
+            else
             {
-                return;
+                actions.Add(new(ConfirmationResult.Discard, "不保存退出", WorkbenchDialogTone.Normal));
+                actions.Add(new(ConfirmationResult.Save, "保存并退出", WorkbenchDialogTone.Primary));
             }
 
-            await DisposeAs160Async();
+            var choice = ConfirmationDialog.Show(this, "退出确认", string.Join("\n\n", notices), "IconExit",
+                notices.Count > 1 ? "IconWarning" : "IconQuestion", actions.ToArray());
+            if (choice == ConfirmationResult.Cancel)
+                return;
+            if (choice == ConfirmationResult.Save &&
+                (!TryCommitExitEdits() ||
+                 (_injectionDirty && !SaveSequence(true, false)) ||
+                 (_dilutionDirty && !SaveSequence(false, false)) ||
+                 (methodDirty && !TrySaveMethodEditor())))
+                return;
+
+            await CloseLocalResourcesAsync();
             _exitApproved = true;
             Close();
         }
@@ -127,16 +102,57 @@ public partial class MainWindow
         }
     }
 
+    private List<string> ExitNotices()
+    {
+        var notices = new List<string>();
+        if (_as160Device is { } device && (_running is not null || _recoveringAs160 ||
+                device.NeedsRecovery || device.ConnectionError is not null ||
+                device.FreshStatus is not { State: As160State.Idle }))
+        {
+            notices.Add("仪器可能仍在执行动作。退出会断开串口，请在仪器端查看实际状态。");
+        }
+        else if (_running is not null)
+        {
+            notices.Add(UsesSimulation ? "当前模拟运行将在退出时结束。" : "退出会停止上位机的序列调度。");
+        }
+
+        var injections = Injections.Count(row => row.Enabled && row.Status != "已完成");
+        var dilutions = Dilutions.Count(row => row.Enabled && row.Status != "已完成");
+        var unfinished = new List<string>();
+        if (injections > 0) unfinished.Add($"进样 {injections} 条");
+        if (dilutions > 0) unfinished.Add($"稀释 {dilutions} 条");
+        if (unfinished.Count > 0)
+            notices.Add($"未完成的任务：{string.Join("、", unfinished)}。");
+        return notices;
+    }
+
+    private async Task CloseLocalResourcesAsync()
+    {
+        _shutdown.Cancel();
+        await Task.WhenAll(_sequenceRunTask ?? Task.CompletedTask, _deviceRecoveryTask ?? Task.CompletedTask)
+            .ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext | ConfigureAwaitOptions.SuppressThrowing);
+        try
+        {
+            await DisposeAs160Async();
+        }
+        catch (Exception error) when (error is System.IO.IOException or InvalidOperationException or UnauthorizedAccessException)
+        {
+            Trace.TraceWarning("释放串口时出错：{0}", error.Message);
+        }
+        _shutdown.Dispose();
+    }
+
+    private bool TryCommitSequenceEdits() =>
+        SequenceGridEditing.Commit(InjectionGrid) && SequenceGridEditing.Commit(DilutionGrid);
+
     private bool TryCommitExitEdits()
     {
-        if (TryCommit(InjectionGrid) && TryCommit(DilutionGrid))
+        if (TryCommitSequenceEdits())
             return true;
 
         ShowExitFailure("当前单元格的修改未能提交，请检查输入后重试。");
         return false;
 
-        static bool TryCommit(DataGrid grid) =>
-            grid.CommitEdit(DataGridEditingUnit.Cell, true) && grid.CommitEdit(DataGridEditingUnit.Row, true);
     }
 
     private void ShowExitFailure(string message) =>

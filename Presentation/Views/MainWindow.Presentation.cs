@@ -37,14 +37,31 @@ public partial class MainWindow
         if (StatusSequence is null || MainTabs is null)
             return;
 
+        if (_dilutionRunning)
+        {
+            RunStatusRegion.Tag = StatusTone.Running;
+            RunIndicator.Text = "稀释运行中";
+            StatusSequence.Text = _activeDilutionRow is { } activeDilution ? $"当前第 {activeDilution.Number} 行" : "正在准备稀释";
+            StatusEstimate.Text = $"定容 {Profile.FillVolume:0} µL";
+            return;
+        }
+
         var checkedInjections = Injections.Where(row => row.Enabled).ToArray();
         var activeIndex = _running is null ? -1 :
             Array.FindIndex(checkedInjections, row => row.Status is "等待切阀" or "采集中" or "等待设备完成");
         var active = activeIndex >= 0 ? checkedInjections[activeIndex] : null;
         var stopped = _running is null && checkedInjections.Any(row => row.Status == "已停止");
-        RunStatusRegion.Tag = _running is not null ? StatusTone.Running : stopped ? StatusTone.Stopped : StatusTone.Idle;
+        var recoveryNeeded = _as160Device is { NeedsRecovery: true };
+        RunStatusRegion.Tag = (_running is not null, _recoveringAs160, recoveryNeeded, stopped) switch
+        {
+            (true, _, _, _) or (_, true, _, _) => StatusTone.Running,
+            (_, _, true, _) => StatusTone.Error,
+            (_, _, _, true) => StatusTone.Stopped,
+            _ => StatusTone.Idle
+        };
         RunIndicator.Text = active is not null ? $"{active.Status} · {Profile.ResolvePosition(active.Position) ?? active.Position}" :
-            _running is not null ? "序列运行中" : stopped ? "序列已停止" : "就绪";
+            _running is not null ? "序列运行中" : _recoveringAs160 ? "设备恢复中" : recoveryNeeded ? "设备待恢复" :
+            stopped ? "序列已停止" : "就绪";
 
         if (active is not null)
             StatusSequence.Text = $"当前第 {activeIndex + 1} / {checkedInjections.Length} 行";

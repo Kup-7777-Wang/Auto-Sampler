@@ -18,6 +18,16 @@ public sealed class InjectionRow : SequenceRow
     public string Position { get => _position; set => Set(ref _position, value ?? ""); }
     public InjectorMethod? Method { get => _method; set => Set(ref _method, value); }
     public string AcquisitionTime { get => _acquisitionTime; set => Set(ref _acquisitionTime, value ?? ""); }
+
+    internal InjectionRow CopyConfiguration() => new()
+    {
+        Enabled = Enabled,
+        Name = Name,
+        Volume = Volume,
+        Position = Position,
+        Method = Method,
+        AcquisitionTime = AcquisitionTime
+    };
     [JsonIgnore]
     public double Progress { get => _progress; set => Set(ref _progress, value); }
     [JsonIgnore]

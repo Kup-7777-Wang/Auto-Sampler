@@ -87,6 +87,11 @@
         <Trigger Property="IsPressed" Value="True">
           <Setter Property="Background" Value="{DynamicResource StateErrorText}"/>
         </Trigger>
+        <Trigger Property="IsEnabled" Value="False">
+          <Setter Property="Background" Value="{DynamicResource DisabledFill}"/>
+          <Setter Property="Foreground" Value="{DynamicResource DisabledText}"/>
+          <Setter Property="BorderBrush" Value="{DynamicResource Line}"/>
+        </Trigger>
       </Style.Triggers>
     </Style>
   </Window.Resources>
@@ -94,7 +99,7 @@
     <Border Background="{DynamicResource Surface}" CornerRadius="8" IsHitTestVisible="False">
       <Border.Effect><DropShadowEffect BlurRadius="16" ShadowDepth="3" Opacity=".24" Color="#102A40"/></Border.Effect>
     </Border>
-    <Border Background="{DynamicResource Surface}" BorderBrush="{DynamicResource DialogOutline}" BorderThickness="1" CornerRadius="8"
+    <Border x:Name="DialogSurface" Background="{DynamicResource Surface}" BorderBrush="{DynamicResource DialogOutline}" BorderThickness="1" CornerRadius="8"
             TextElement.Foreground="{DynamicResource TextMain}">
       <Grid>
         <Grid.RowDefinitions><RowDefinition Height="42"/><RowDefinition Height="Auto"/><RowDefinition Height="56"/></Grid.RowDefinitions>
@@ -114,7 +119,13 @@
         <ContentPresenter x:Name="Body" Grid.Row="1" MinHeight="90" Margin="20,0"/>
         <Border Grid.Row="2" Background="{DynamicResource DialogFooterFill}" CornerRadius="0,0,7,7"
                 BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0" Padding="20,0,16,0">
-          <StackPanel x:Name="Actions" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+          <DockPanel>
+            <StackPanel x:Name="Actions" DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center"/>
+            <TextBlock x:Name="FooterMessage" Margin="0,0,12,0" VerticalAlignment="Center" MaxHeight="42"
+                       Foreground="{DynamicResource ToolbarText}" TextWrapping="Wrap" TextTrimming="CharacterEllipsis"
+                       ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
+                       AutomationProperties.LiveSetting="Polite" Visibility="Collapsed"/>
+          </DockPanel>
         </Border>
       </Grid>
     </Border>

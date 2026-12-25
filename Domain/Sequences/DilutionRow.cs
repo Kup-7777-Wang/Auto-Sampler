@@ -48,6 +48,16 @@ public sealed class DilutionRow : SequenceRow
     [JsonIgnore]
     public DilutionConfiguration Configuration { get => _configuration; set => Set(ref _configuration, value); }
 
+    internal DilutionRow CopyConfiguration() => new()
+    {
+        Enabled = Enabled,
+        Name = Name,
+        Source = Source,
+        Factor = Factor,
+        Intermediate = Intermediate,
+        Destination = Destination
+    };
+
     public void Assign(DilutionPosition field, string position, BottleAssignment assignment = BottleAssignment.Manual)
     {
         if (field == DilutionPosition.Intermediate)

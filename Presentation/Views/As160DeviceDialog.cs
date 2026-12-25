@@ -1,3 +1,4 @@
+using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
@@ -8,80 +9,60 @@ namespace Autosampler.Presentation.Views;
 
 internal sealed class As160DeviceDialog
 {
-    private readonly ComboBox _ports = new() { MinWidth = 120, Margin = new Thickness(0, 0, 8, 0) };
-    private readonly TextBlock _state = new() { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 12, 0, 5) };
-    private readonly TextBlock _notice = new() { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 5, 0, 10) };
-    private readonly TextBox _log = new()
-    {
-        FontFamily = new("Consolas"), FontSize = 12, Height = 128, IsReadOnly = true,
-        HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Auto
-    };
-    private readonly Button _refresh = new() { Content = "刷新" };
-    private readonly Button _open = new() { Content = "打开串口" };
-    private readonly Button _query = new() { Content = "查询版本" };
-    private readonly Button _disconnect = new() { Content = "断开串口" };
+    private readonly ComboBox _ports = new() { Width = 150, Margin = new Thickness(0, 0, 8, 0) };
+    private readonly Button _refresh = new() { Content = "刷新", MinWidth = 68 };
+    private readonly Button _disconnect = new() { Content = "断开连接", Margin = new Thickness(8, 0, 0, 0) };
+    private readonly TextBlock _state = new() { FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap };
+    private readonly TextBlock _notice = new() { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 5, 0, 0) };
     private readonly CancellationTokenSource _lifetime = new();
     private readonly WorkbenchDialog _dialog;
     private readonly Button _close;
-    private readonly Button _activate;
+    private readonly Button _connect;
+    private As160Device? _device;
     private Task? _operation;
     private bool _busy;
+    private bool _connecting;
 
-    private As160DeviceDialog(Window owner, As160Device? device, bool useSerial)
+    private As160DeviceDialog(Window owner, As160Device? device, string? lastPort)
     {
-        Device = device;
-        UseSerial = useSerial;
-        var actions = new WrapPanel();
-        actions.Children.Add(_ports);
-        foreach (var button in new[] { _refresh, _open, _query, _disconnect })
-        {
-            button.Margin = new Thickness(0, 0, 8, 0);
-            actions.Children.Add(button);
-        }
+        _device = device;
+        _ports.Style = (Style)owner.FindResource("FormCombo");
+        System.Windows.Automation.AutomationProperties.SetName(_ports, "AS160 串口");
+
+        var choices = new StackPanel { Orientation = Orientation.Horizontal };
+        choices.Children.Add(_ports);
+        choices.Children.Add(_refresh);
+        choices.Children.Add(_disconnect);
+
+        var status = new StackPanel();
+        status.Children.Add(_state);
+        _notice.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
+        status.Children.Add(_notice);
+        var card = new Border { Padding = new Thickness(12, 10, 12, 10), Margin = new Thickness(0, 14, 0, 0), Child = status };
+        card.Style = (Style)owner.FindResource("Card");
+        card.SetResourceReference(Border.BackgroundProperty, "Alternate");
 
         var form = new StackPanel { Margin = new Thickness(0, 14, 0, 14) };
-        form.Children.Add(actions);
-        form.Children.Add(_state);
-        form.Children.Add(new TextBlock
-        {
-            Text = "打开串口仅监听。首条合法查询会锁定 RS232 控制端并启动仪器自检。",
-            TextWrapping = TextWrapping.Wrap
-        });
-        form.Children.Add(new TextBlock
-        {
-            Text = "实机使用固件默认后洗。方法里的洗针模式和清洗体积用于模拟或其他设备配置。",
-            Margin = new Thickness(0, 4, 0, 0),
-            TextWrapping = TextWrapping.Wrap
-        });
-        form.Children.Add(_notice);
-        form.Children.Add(_log);
-        _dialog = new WorkbenchDialog(owner, "AS160 串口连接", "IconList", 620, form);
+        form.Children.Add(new TextBlock { Text = "串口", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 6) });
+        form.Children.Add(choices);
+        form.Children.Add(card);
+
+        _dialog = new WorkbenchDialog(owner, "连接 AS160", "IconList", 440, form);
         _close = _dialog.AddAction("返回", cancel: true);
-        _activate = _dialog.AddAction("使用实机", WorkbenchDialogTone.Primary);
-        _activate.Click += (_, _) =>
-        {
-            if (Device?.StartProblem() is not null || Device is null)
-                return;
-            UseSerial = true;
-            _dialog.Accept();
-        };
-        _refresh.Click += (_, _) => RefreshPorts();
-        _ports.SelectionChanged += (_, _) => RefreshStatus();
-        _open.Click += (_, _) => _operation = OperateAsync(OpenAsync);
-        _query.Click += (_, _) => _operation = OperateAsync(QueryAsync);
-        _disconnect.Click += (_, _) => _operation = OperateAsync(DisconnectAsync);
-        RefreshPorts();
+        _connect = _dialog.AddAction("连接", WorkbenchDialogTone.Primary);
+        _connect.MinWidth = 94;
+        _connect.Click += (_, _) => _operation = OperateAsync(ConnectAsync, connecting: true);
+        _disconnect.Click += (_, _) => _operation = OperateAsync(_ => DisconnectAsync(), connecting: false);
+        _refresh.Click += (_, _) => RefreshPorts(_ports.SelectedItem as string ?? lastPort);
+        _ports.SelectionChanged += (_, _) => UpdateStatus();
+        RefreshPorts(lastPort);
     }
 
-    public As160Device? Device { get; private set; }
-    public bool UseSerial { get; private set; }
-
-    public static async Task<(As160Device? Device, bool UseSerial)> ShowAsync(
-        Window owner, As160Device? device, bool useSerial)
+    public static async Task<As160Device?> ShowAsync(Window owner, As160Device? device, string? lastPort)
     {
-        var view = new As160DeviceDialog(owner, device, useSerial);
+        var view = new As160DeviceDialog(owner, device, lastPort);
         var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
-        timer.Tick += (_, _) => view.RefreshStatus();
+        timer.Tick += (_, _) => view.UpdateStatus();
         timer.Start();
         try
         {
@@ -101,34 +82,44 @@ internal sealed class As160DeviceDialog
                 view._lifetime.Dispose();
             }
         }
-        return (view.Device, view.UseSerial);
+        return view._device;
     }
 
-    private void RefreshPorts()
+    private void RefreshPorts(string? preferred)
     {
         try
         {
-            var oldPort = Device?.Port ?? _ports.SelectedItem as string;
             var ports = As160SerialPort.PortNames();
-            if (oldPort is not null && !ports.Contains(oldPort, StringComparer.OrdinalIgnoreCase))
-                ports = [oldPort, .. ports];
+            preferred = _device?.Port ?? preferred;
+            if (_device is { } device && !ports.Contains(device.Port, StringComparer.OrdinalIgnoreCase))
+                ports = [device.Port, .. ports];
+
             _ports.ItemsSource = ports;
-            _ports.SelectedItem = ports.FirstOrDefault(port => string.Equals(oldPort, port, StringComparison.OrdinalIgnoreCase))
-                ?? ports.FirstOrDefault();
-            _notice.Text = ports.Length == 0 ? "未发现可用串口。连接 USB 转串口后，点击「刷新」。" : "";
+            _ports.SelectedItem = ports.FirstOrDefault(port => string.Equals(port, preferred, StringComparison.OrdinalIgnoreCase))
+                ?? (ports.Length == 1 ? ports[0] : null);
+            _notice.Text = ports.Length switch
+            {
+                0 => "未找到串口。接好通信线后点击「刷新」。",
+                _ when _device is null => "选择串口后点击「连接」。连接时仪器可能进行自检。",
+                _ => ""
+            };
         }
-        catch (Exception error) when (error is System.IO.IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException)
         {
-            _notice.Text = $"无法枚举串口。{error.Message}";
+            _notice.Text = "无法读取串口列表。";
         }
-        RefreshStatus();
+        UpdateStatus();
     }
 
-    private async Task OperateAsync(Func<CancellationToken, Task> action)
+    private async Task OperateAsync(Func<CancellationToken, Task> action, bool connecting)
     {
+        if (_busy)
+            return;
+
         _busy = true;
-        _notice.Text = "";
-        RefreshStatus();
+        _connecting = connecting;
+        _notice.Text = connecting ? "正在连接。若仪器正在自检，请等待完成。" : "";
+        UpdateStatus();
         try
         {
             await action(_lifetime.Token);
@@ -136,99 +127,83 @@ internal sealed class As160DeviceDialog
         catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
         {
         }
-        catch (Exception error) when (error is System.IO.IOException or UnauthorizedAccessException
-            or InvalidOperationException or ArgumentException or TimeoutException)
+        catch (UnauthorizedAccessException)
+        {
+            _notice.Text = "无法打开串口。请检查其他软件是否正在使用该端口，然后重试。";
+        }
+        catch (Exception error) when (error is IOException or InvalidOperationException or ArgumentException or TimeoutException)
         {
             _notice.Text = error.Message;
         }
         finally
         {
-            _busy = false;
-            RefreshStatus();
+            _busy = _connecting = false;
+            UpdateStatus();
         }
     }
 
-    private async Task OpenAsync(CancellationToken token)
+    private async Task ConnectAsync(CancellationToken token)
     {
         if (_ports.SelectedItem is not string port)
             return;
 
-        // Preserve the recovery requirement if the same link must be reopened after a communication failure.
-        var needsRecovery = Device is { NeedsRecovery: true };
-        if (Device is { } previous)
+        var previous = _device;
+        var needsRecovery = previous is { NeedsRecovery: true };
+        if (previous is not null)
         {
-            if (!string.Equals(port, previous.Port, StringComparison.OrdinalIgnoreCase))
-                return;
             await previous.DisposeAsync();
+            if (!needsRecovery)
+                _device = null;
         }
 
         var transport = await Task.Run(() => new As160SerialPort(port), token);
-        if (token.IsCancellationRequested)
+        var candidate = new As160Device(port, transport, As160Timeouts.Default, needsRecovery);
+        try
         {
-            await Task.Run(transport.Dispose);
             token.ThrowIfCancellationRequested();
+            if (!needsRecovery)
+            {
+                await candidate.InitializeAsync(token);
+                await candidate.TryReadTriggerBoardVersionAsync(token);
+            }
+
+            token.ThrowIfCancellationRequested();
+            _device = candidate;
+            _notice.Text = needsRecovery ? "串口已打开。请返回序列页，点击「停止并恢复」。" : "仪器已就绪，可以开始运行。";
         }
-        Device = new As160Device(port, transport, As160Timeouts.Default, needsRecovery);
-        _notice.Text = needsRecovery
-            ? "串口已重新打开。返回进样页执行「停止并恢复」。"
-            : "串口已打开，正在监听。发送版本查询后，等待设备空闲即可启用实机。";
+        catch
+        {
+            await candidate.DisposeAsync();
+            throw;
+        }
     }
 
-    private async Task QueryAsync(CancellationToken token)
+    private async Task DisconnectAsync()
     {
-        if (Device is not { } device)
-            return;
-        var version = await device.QueryVersionAsync(token);
-        _notice.Text = $"收到版本 {version}。当前固件可能返回固定版本值。";
-    }
-
-    private async Task DisconnectAsync(CancellationToken token)
-    {
-        if (Device is not { NeedsRecovery: false } device)
+        if (_device is not { NeedsRecovery: false } device)
             return;
         await device.DisposeAsync();
-        Device = null;
-        UseSerial = false;
-        _notice.Text = "串口已断开，工作台将使用模拟设备。";
+        _device = null;
+        RefreshPorts(device.Port);
     }
 
-    private void RefreshStatus()
+    private void UpdateStatus()
     {
-        var device = Device;
-        var fault = device?.ConnectionError;
-        var status = device?.FreshStatus;
-        _state.Text = device is null ? "串口未打开" :
-            $"{device.Port} · 115200 8N1 · " +
-            (fault ?? (status is null ? "等待状态上报" : Describe(status.State))) +
-            (status?.Sks is { } sks ? $" · SKS {(sks == 0 ? "Load" : sks == 1 ? "Inject" : sks.ToString())}" : "") +
-            (device.QueryVersion is { } version ? $" · 版本 {version}" : "");
-        var wire = device is null ? "" : string.Join(Environment.NewLine, device.RecentLog());
-        if (_log.Text != wire)
-        {
-            _log.Text = wire;
-            _log.ScrollToEnd();
-        }
+        var device = _device;
+        var canReconnect = device is not null && (device.ConnectionError is not null || device.FreshStatus is null ||
+            !device.NeedsRecovery && device.QueryVersion is null);
+        _state.Text = _busy ? (_connecting ? "连接中" : "正在断开") :
+            device is null ? "未连接" : device.ConnectionError is not null ? $"{device.Port} · 连接中断" :
+            device.NeedsRecovery ? $"{device.Port} · 待恢复" :
+            device.StartProblem() is null ? $"{device.Port} · 已就绪" : $"{device.Port} · 等待仪器就绪";
 
         _ports.IsEnabled = !_busy && device is null;
         _refresh.IsEnabled = !_busy && device is null;
-        _open.IsEnabled = !_busy && _ports.SelectedItem is string &&
-            (device is null || fault is not null || device.NeedsRecovery);
-        _open.Content = device is null ? "打开串口" : "重新打开串口";
-        _query.IsEnabled = !_busy && device is not null && fault is null && !device.NeedsRecovery;
-        _disconnect.IsEnabled = !_busy && device is { NeedsRecovery: false };
-        _activate.IsEnabled = !_busy && device is not null && device.StartProblem() is null;
+        _connect.IsEnabled = !_busy && _ports.SelectedItem is string && (device is null || canReconnect);
+        _connect.Content = device is null ? "连接" : "重新连接";
+        _connect.Visibility = device is null || canReconnect ? Visibility.Visible : Visibility.Collapsed;
+        _disconnect.Visibility = device is { NeedsRecovery: false } ? Visibility.Visible : Visibility.Collapsed;
+        _disconnect.IsEnabled = !_busy;
+        _close.Content = _connecting ? "取消" : "返回";
     }
-
-    private static string Describe(As160State state) => state switch
-    {
-        As160State.Idle => "空闲",
-        As160State.SelfTest => "自检中",
-        As160State.Washing => "清洗中",
-        As160State.Injecting => "进样中",
-        As160State.TrayError => "进样盘异常",
-        As160State.EmptyVial => "空瓶异常",
-        As160State.Error => "设备异常",
-        As160State.Diluting => "稀释中",
-        _ => $"设备状态 {(byte)state}"
-    };
 }

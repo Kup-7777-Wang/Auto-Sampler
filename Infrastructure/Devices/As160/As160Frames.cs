@@ -119,6 +119,11 @@ internal sealed class As160FrameReader
                         _state = State.Escaped;
                     else if (value == As160Frames.Marker)
                         _state = State.EndMarker;
+                    else if (value == As160Frames.Start && _wire[^2] == As160Frames.Marker)
+                    {
+                        frames.Add(new(_wire.ToArray(), null, "上一帧缺少帧尾"));
+                        Begin();
+                    }
                     else if (As160Frames.IsReserved(value))
                         Reject("帧体出现未转义的保留字节", value, frames);
                     else

@@ -1,8 +1,6 @@
 using System.Windows;
-using Autosampler.Application.Common;
+using System.Windows.Threading;
 using Autosampler.Application.Devices;
-using Autosampler.Application.Injection;
-using Autosampler.Domain.Sequences;
 using Autosampler.Infrastructure.Devices;
 using Autosampler.Infrastructure.Devices.As160;
 
@@ -10,29 +8,78 @@ namespace Autosampler.Presentation.Views;
 
 public partial class MainWindow
 {
-    private readonly IInjectionDevice _defaultInjectionDevice;
+    private readonly IInjectionDevice? _defaultInjectionDevice;
     private As160Device? _as160Device;
-    private bool _useAs160;
+    private string? _lastSerialPort;
+    private DispatcherTimer? _deviceMonitor;
+    private string? _displayedDeviceStatus;
     private bool _serialSettingsOpen;
+    private bool _diagnosticsOpen;
     private bool _recoveringAs160;
 
-    private IInjectionDevice InjectionDevice => _useAs160 && _as160Device is { } device ? device : _defaultInjectionDevice;
+    private IInjectionDevice? InjectionDevice => (IInjectionDevice?)_as160Device ?? _defaultInjectionDevice;
     private bool UsesSimulation => InjectionDevice is SimulatedInjectionDevice;
+    private bool DeviceCanRun => InjectionDevice is { } device &&
+        (device is not As160Device actual || actual.StartProblem() is null);
+
+    public string DeviceModeText
+    {
+        get
+        {
+            if (_as160Device is not { } device)
+                return _defaultInjectionDevice is SimulatedInjectionDevice ? "模拟设备" : "设备未连接";
+            var state = device.ConnectionError is not null ? "连接中断" :
+                _running is not null ? "运行中" :
+                device.NeedsRecovery ? "待恢复" :
+                device.StartProblem() is null ? "已就绪" : "等待就绪";
+            return $"{device.Port} · {state}";
+        }
+    }
+
+    public bool DeviceReady => DeviceCanRun;
 
     private async void OpenAs160DeviceSettings(object sender, RoutedEventArgs e)
     {
-        if (_running is not null || _exitInProgress || _serialSettingsOpen || _recoveringAs160)
+        if (_running is not null || _exitInProgress || _serialSettingsOpen || _diagnosticsOpen || _recoveringAs160)
             return;
 
         _serialSettingsOpen = true;
         UpdateDeviceControls();
         try
         {
-            (_as160Device, _useAs160) = await As160DeviceDialog.ShowAsync(this, _as160Device, _useAs160);
-            PropertyChanged?.Invoke(this, new(nameof(DeviceModeText)));
-            PropertyChanged?.Invoke(this, new(nameof(TrayStatusText)));
-            if (_useAs160)
-                StatusLine.Text = "实机使用固件默认后洗。";
+            _as160Device = await As160DeviceDialog.ShowAsync(this, _as160Device, _lastSerialPort);
+            if (_as160Device is { } device)
+            {
+                _lastSerialPort = device.Port;
+                if (_deviceMonitor is null)
+                {
+                    _deviceMonitor = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
+                    _deviceMonitor.Tick += (_, _) =>
+                    {
+                        if (_displayedDeviceStatus == DeviceModeText)
+                            return;
+                        var recovered = _displayedDeviceStatus?.EndsWith("待恢复", StringComparison.Ordinal) == true &&
+                            _running is null && !_recoveringAs160 && DeviceCanRun;
+                        UpdateDeviceControls();
+                        if (recovered)
+                            StatusLine.Text = "设备已恢复空闲。";
+                    };
+                }
+                _deviceMonitor.Start();
+            }
+            else
+            {
+                _deviceMonitor?.Stop();
+            }
+            if (_showInjectionValidation)
+            {
+                foreach (var row in Injections)
+                    RefreshInjectionValidation(row);
+            }
+            if (_as160Device is { NeedsRecovery: true })
+                StatusLine.Text = "请先执行「停止并恢复」。";
+            else
+                StatusLine.Text = _as160Device is null ? "" : "实机进样使用固件默认后洗。";
         }
         finally
         {
@@ -41,27 +88,30 @@ public partial class MainWindow
         }
     }
 
-    private bool CheckAs160Start(IReadOnlyList<InjectionJob> jobs, List<SequenceValidationIssue> issues)
+    private async void OpenAs160Diagnostics(object sender, RoutedEventArgs e)
     {
-        if (InjectionDevice is not As160Device device)
-            return true;
-        if (device.StartProblem() is { } problem)
+        if (_running is not null || _exitInProgress || _serialSettingsOpen || _diagnosticsOpen || _recoveringAs160)
+            return;
+
+        _diagnosticsOpen = true;
+        UpdateDeviceControls();
+        try
         {
-            ShowInjectionStartWarning([], problem);
-            return false;
+            await As160DiagnosticsView.ShowAsync(this, _as160Device, GetCurrentMonitorWorkArea());
         }
-        foreach (var job in jobs.Where(job => job.Request.Volume <= 0))
+        finally
         {
-            var issue = new SequenceValidationIssue(job.Row, nameof(InjectionRow.Volume), "进样量",
-                SequenceValidationCode.OutOfRange, "实机进样量须大于 0", "单通道实机进样量须大于 0 µL。");
-            UpdateInjectionErrorMarks(job.Row, [issue]);
-            issues.Add(issue);
+            _diagnosticsOpen = false;
+            UpdateDeviceControls();
         }
-        if (issues.Count == 0)
+    }
+
+    private bool CheckAs160Start(IInjectionDevice device)
+    {
+        if (device is not As160Device actual || actual.StartProblem() is not { } problem)
             return true;
 
-        _showInjectionValidation = true;
-        ShowInjectionStartWarning(issues);
+        ShowInjectionStartWarning([], problem);
         return false;
     }
 
@@ -69,16 +119,28 @@ public partial class MainWindow
     {
         var running = _running is not null;
         var recoveryNeeded = _as160Device is { NeedsRecovery: true };
-        DeviceSettingsButton.IsEnabled = !running && !_serialSettingsOpen && !_recoveringAs160;
-        RunButton.IsEnabled = !running && !_serialSettingsOpen && !_recoveringAs160;
-        RunButton.Content = _useAs160 ? "开始实机序列" : "开始模拟";
-        StopButton.IsEnabled = !_serialSettingsOpen && !_recoveringAs160 && (running || recoveryNeeded);
+        var canOperate = !running && !_serialSettingsOpen && !_diagnosticsOpen && !_recoveringAs160;
+        DeviceSettingsButton.IsEnabled = canOperate;
+        DiagnosticsButton.IsEnabled = canOperate;
+        RunButton.IsEnabled = canOperate && DeviceCanRun;
+        DilutionRunButton.IsEnabled = canOperate && _as160Device is not null && DeviceCanRun;
+        RunButton.Content = UsesSimulation ? "开始模拟" : "开始序列";
+        _displayedDeviceStatus = DeviceModeText;
+        PropertyChanged?.Invoke(this, new(nameof(DeviceModeText)));
+        PropertyChanged?.Invoke(this, new(nameof(DeviceReady)));
+        PropertyChanged?.Invoke(this, new(nameof(TrayStatusText)));
+        StopButton.IsEnabled = DilutionStopButton.IsEnabled =
+            !_serialSettingsOpen && !_diagnosticsOpen && !_recoveringAs160 && (running || recoveryNeeded);
         StopButton.Content = !running && recoveryNeeded ? "停止并恢复" : "停止序列";
+        DilutionStopButton.Content = !running && recoveryNeeded ? "停止并恢复" :
+            running && !_dilutionRunning ? "停止序列" : "停止稀释";
+        UpdateWorkbenchStatus();
     }
 
     private async Task RecoverAs160Async()
     {
-        if (_as160Device is not { NeedsRecovery: true } device || _serialSettingsOpen || _recoveringAs160 || _exitInProgress)
+        if (_as160Device is not { NeedsRecovery: true } device || _serialSettingsOpen || _diagnosticsOpen ||
+            _recoveringAs160 || _exitInProgress)
             return;
 
         _recoveringAs160 = true;
@@ -86,13 +148,22 @@ public partial class MainWindow
         StatusLine.Text = "正在等待仪器停止并恢复空闲。";
         try
         {
-            await device.StopAsync(CancellationToken.None);
+            await device.StopAsync(_shutdown.Token);
+            if (device.QueryVersion is null)
+            {
+                await device.InitializeAsync(_shutdown.Token);
+                await device.TryReadTriggerBoardVersionAsync(_shutdown.Token);
+            }
             StatusLine.Text = "设备已停止并恢复空闲。";
+        }
+        catch (OperationCanceledException) when (_shutdown.IsCancellationRequested)
+        {
         }
         catch (Exception error)
         {
             StatusLine.Text = error.Message;
-            MessageBox.Show(this, error.Message, "设备停止未确认", MessageBoxButton.OK, MessageBoxImage.Warning);
+            if (!_exitInProgress)
+                MessageBox.Show(this, error.Message, "设备停止未确认", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
         finally
         {
@@ -103,10 +174,10 @@ public partial class MainWindow
 
     private async Task DisposeAs160Async()
     {
+        _deviceMonitor?.Stop();
         if (_as160Device is not { } device)
             return;
         await device.DisposeAsync();
         _as160Device = null;
-        _useAs160 = false;
     }
 }

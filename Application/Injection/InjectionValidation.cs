@@ -7,7 +7,7 @@ namespace Autosampler.Application.Injection;
 internal static class InjectionValidation
 {
     public static InjectionJob? Check(InjectionRow row, InstrumentProfile profile,
-        ICollection<SequenceValidationIssue> issues)
+        ICollection<SequenceValidationIssue> issues, bool requirePositiveVolume = false)
     {
         if (!row.Enabled)
             return null;
@@ -22,6 +22,9 @@ internal static class InjectionValidation
         }
         else if (volume < 0)
             Add(nameof(InjectionRow.Volume), "进样量", SequenceValidationCode.Negative, "进样量不能小于 0");
+        else if (requirePositiveVolume && volume == 0)
+            Add(nameof(InjectionRow.Volume), "进样量", SequenceValidationCode.OutOfRange,
+                "实机进样量须大于 0", "单通道实机进样量须大于 0 µL。");
 
         var position = profile.ResolvePosition(row.Position);
         if (position is null)

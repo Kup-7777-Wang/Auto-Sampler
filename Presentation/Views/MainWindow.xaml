@@ -12,11 +12,27 @@
     <shell:WindowChrome CaptionHeight="54" ResizeBorderThickness="6" CornerRadius="0"
                         GlassFrameThickness="0" UseAeroCaptionButtons="False"/>
   </shell:WindowChrome.WindowChrome>
+  <Window.CommandBindings>
+    <CommandBinding Command="ApplicationCommands.Help" Executed="OpenOperationGuide"/>
+  </Window.CommandBindings>
+  <Window.InputBindings>
+    <KeyBinding Command="ApplicationCommands.Help" Key="F1"/>
+  </Window.InputBindings>
   <Window.Resources>
     <controls:DilutionIssuePresentConverter x:Key="DilutionIssuePresent"/>
     <DataTemplate x:Key="DilutionStatusCell">
-      <ContentControl Content="{Binding Configuration.Status}" ContentTemplate="{StaticResource StatusPill}"
-                      ToolTip="{Binding Configuration.Message}" Focusable="False"/>
+      <ContentControl ContentTemplate="{StaticResource StatusPill}" ToolTip="{Binding Configuration.Message}" Focusable="False">
+        <ContentControl.Style>
+          <Style TargetType="ContentControl">
+            <Setter Property="Content" Value="{Binding Status}"/>
+            <Style.Triggers>
+              <DataTrigger Binding="{Binding Status}" Value="待处理">
+                <Setter Property="Content" Value="{Binding Configuration.Status}"/>
+              </DataTrigger>
+            </Style.Triggers>
+          </Style>
+        </ContentControl.Style>
+      </ContentControl>
     </DataTemplate>
     <DataTemplate x:Key="EnabledCell">
       <CheckBox IsChecked="{Binding Enabled, UpdateSourceTrigger=PropertyChanged}" HorizontalAlignment="Center"
@@ -104,9 +120,23 @@
                      VerticalAlignment="Center" Margin="12,0,0,0"/>
         </StackPanel>
       <StackPanel Grid.Column="1" Orientation="Horizontal">
-        <Button x:Name="DeviceSettingsButton" Style="{StaticResource CaptionButton}" Content="串口连接"
+        <Button x:Name="OperationGuideButton" Style="{StaticResource CaptionButton}" Command="ApplicationCommands.Help"
+                Width="96" Height="32" Margin="0,0,6,0" VerticalAlignment="Center"
+                ToolTip="打开操作帮助 (F1)" AutomationProperties.Name="操作帮助">
+          <StackPanel Orientation="Horizontal">
+            <Path Style="{StaticResource VectorStroke}" Data="{StaticResource IconQuestion}" Width="15" Height="15"
+                  Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                  VerticalAlignment="Center" Margin="0,0,6,0"/>
+            <TextBlock Text="操作帮助" VerticalAlignment="Center"/>
+          </StackPanel>
+        </Button>
+        <Button x:Name="DeviceSettingsButton" Style="{StaticResource CaptionButton}" Content="连接设备"
                 Width="82" Height="32" Margin="0,0,6,0" VerticalAlignment="Center"
-                ToolTip="AS160 串口设置和诊断" Click="OpenAs160DeviceSettings"/>
+                Click="OpenAs160DeviceSettings"/>
+        <Button x:Name="DiagnosticsButton" Style="{StaticResource CaptionButton}" Content="设备调试"
+                Width="80" Height="32" Margin="0,0,6,0" VerticalAlignment="Center" IsEnabled="False"
+                ToolTip="可离线查看，连接设备后可执行调试命令" ToolTipService.ShowOnDisabled="True"
+                Click="OpenAs160Diagnostics"/>
         <Border x:Name="DeviceBadge" Background="{DynamicResource DeviceBadgeFill}" CornerRadius="5" Padding="9,5"
                 Margin="0,0,7,0" VerticalAlignment="Center" ToolTip="{Binding DeviceModeText}"
                 shell:WindowChrome.IsHitTestVisibleInChrome="True">
@@ -116,7 +146,7 @@
                 <Style TargetType="Ellipse">
                   <Setter Property="Fill" Value="{DynamicResource ScrollThumb}"/>
                   <Style.Triggers>
-                    <DataTrigger Binding="{Binding DeviceModeText}" Value="模拟设备">
+                    <DataTrigger Binding="{Binding DeviceReady}" Value="True">
                       <Setter Property="Fill" Value="{DynamicResource Accent}"/>
                     </DataTrigger>
                   </Style.Triggers>
@@ -227,8 +257,9 @@
             <DockPanel>
               <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
                 <Button x:Name="ToggleInjectionMapButton" Style="{StaticResource PaneButton}" Content="收起盘面" Click="ToggleInjectionMap"/>
-                <Button x:Name="RunButton" Style="{StaticResource Primary}" Content="开始模拟" Click="RunInjection" controls:WorkbenchIcon.Geometry="{StaticResource IconPlay}"/>
-                <Button x:Name="StopButton" Style="{StaticResource DangerButton}" Content="停止序列" IsEnabled="False" Click="StopInjection" controls:WorkbenchIcon.Geometry="{StaticResource IconStop}"/>
+                <Button x:Name="RunButton" Style="{StaticResource Primary}" Content="开始序列" IsEnabled="False"
+                        Click="RunInjection" controls:WorkbenchIcon.Geometry="{StaticResource IconPlay}"/>
+                <Button x:Name="StopButton" Style="{StaticResource DangerButton}" Content="停止序列" IsEnabled="False" Click="StopSequence" controls:WorkbenchIcon.Geometry="{StaticResource IconStop}"/>
               </StackPanel>
               <WrapPanel x:Name="InjectionFileActions">
                 <Button Style="{StaticResource ToolbarButton}" Content="新建" Click="NewInjection" controls:WorkbenchIcon.Geometry="{StaticResource IconNew}"/>
@@ -238,7 +269,6 @@
                 <Border Style="{StaticResource ToolbarDivider}"/>
                 <Button Style="{StaticResource ToolbarButton}" Content="添加行" Click="InsertInjection" controls:WorkbenchIcon.Geometry="{StaticResource IconAdd}"/>
                 <Button Style="{StaticResource ToolbarButton}" Content="删除行" Click="DeleteInjection" controls:WorkbenchIcon.Geometry="{StaticResource IconDelete}"/>
-                <Border Style="{StaticResource ToolbarDivider}"/>
                 <TextBlock x:Name="InjectionFileName" Style="{StaticResource FileCaption}"/>
               </WrapPanel>
             </DockPanel>
@@ -339,9 +369,13 @@
             <DockPanel>
               <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
                 <Button x:Name="ToggleDilutionDetailsButton" Style="{StaticResource PaneButton}" Content="收起详情" Click="ToggleDilutionDetails"/>
-                <Button Style="{StaticResource Primary}" Content="计算稀释" Click="CalculateDilution" controls:WorkbenchIcon.Geometry="{StaticResource IconCalc}"/>
+                <Button x:Name="CalculateDilutionButton" Style="{StaticResource PaneButton}" Content="计算稀释" Click="CalculateDilution" controls:WorkbenchIcon.Geometry="{StaticResource IconCalc}"/>
+                <Button x:Name="DilutionRunButton" Style="{StaticResource Primary}" Content="开始稀释" IsEnabled="False"
+                        Click="StartDilution" controls:WorkbenchIcon.Geometry="{StaticResource IconPlay}"/>
+                <Button x:Name="DilutionStopButton" Style="{StaticResource DangerButton}" Content="停止稀释" IsEnabled="False"
+                        Click="StopSequence" controls:WorkbenchIcon.Geometry="{StaticResource IconStop}"/>
               </StackPanel>
-              <WrapPanel>
+              <WrapPanel x:Name="DilutionFileActions">
                 <Button Style="{StaticResource ToolbarButton}" Content="新建" Click="NewDilution" controls:WorkbenchIcon.Geometry="{StaticResource IconNew}"/>
                 <Button Style="{StaticResource ToolbarButton}" Content="打开…" Click="OpenDilution" controls:WorkbenchIcon.Geometry="{StaticResource IconOpen}"/>
                 <Button Style="{StaticResource ToolbarButton}" Content="保存" Click="SaveDilution" controls:WorkbenchIcon.Geometry="{StaticResource IconSave}"/>
@@ -357,7 +391,6 @@
                     <MenuItem Header="重新分配自动瓶位" Click="ReassignDilutionBottles"/>
                   </ContextMenu></Button.ContextMenu>
                 </Button>
-                <Border Style="{StaticResource ToolbarDivider}"/>
                 <TextBlock x:Name="DilutionFileName" Style="{StaticResource FileCaption}"/>
               </WrapPanel>
             </DockPanel>
@@ -493,67 +526,52 @@
                       IsVisibleChanged="SampleTraysVisibilityChanged" WellClicked="FillPositionFromTray"
                       ReferenceActivated="NavigateTrayReference"/>
                 </TabItem>
-                <TabItem x:Name="DilutionResultTab" Header="稀释步骤与用量">
+                <TabItem x:Name="DilutionResultTab" Header="稀释步骤">
                   <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                     <StackPanel Margin="1,0,5,3">
-                      <TextBlock x:Name="DilutionSample" FontSize="14" FontWeight="SemiBold" TextWrapping="Wrap"/>
-                      <TextBlock x:Name="DilutionRoute" Foreground="{DynamicResource Teal}" FontWeight="SemiBold"
-                                 TextWrapping="Wrap" Margin="0,5,0,8"/>
+                      <TextBlock x:Name="DilutionSample" FontSize="14" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,8"/>
                       <ItemsControl x:Name="DilutionStepCards">
                         <ItemsControl.ItemTemplate>
                           <DataTemplate>
-                            <Border Style="{StaticResource Card}" Background="{DynamicResource Alternate}" Padding="9,6" Margin="0,0,0,6">
+                            <Border Style="{StaticResource Card}" Background="{DynamicResource Alternate}" Padding="10,8" Margin="0,0,0,6">
                               <StackPanel>
-                                <TextBlock FontWeight="SemiBold" TextWrapping="Wrap">
-                                  <Run Text="{Binding Stage, Mode=OneWay, StringFormat=第 {0} 级}"/><Run Text="  ·  "/>
+                                <TextBlock FontWeight="SemiBold">
                                   <Run Text="{Binding Source, Mode=OneWay}"/><Run Text=" → "/><Run Text="{Binding Destination, Mode=OneWay}"/>
-                                  <Run Text="  ·  "/><Run Text="{Binding Factor, Mode=OneWay, StringFormat={}{0:0.######} 倍}"/>
                                 </TextBlock>
                                 <WrapPanel Margin="0,4,0,0">
-                                  <TextBlock Margin="0,0,10,0">
-                                    <TextBlock.Style><Style TargetType="TextBlock">
-                                      <Setter Property="Text" Value="{Binding MotherVolume, StringFormat=母液吸取 {0:0.0} µL}"/>
-                                      <Style.Triggers><DataTrigger Binding="{Binding Stage}" Value="2">
-                                        <Setter Property="Text" Value="{Binding MotherVolume, StringFormat=中间液吸取 {0:0.0} µL}"/>
-                                      </DataTrigger></Style.Triggers>
-                                    </Style></TextBlock.Style>
-                                  </TextBlock>
-                                  <TextBlock Text="{Binding DiluentVolume, StringFormat=稀释液 {0:0.0} µL}" Margin="0,0,10,0"/>
-                                  <TextBlock Text="{Binding FinalVolume, StringFormat=定容 {0:0.0} µL}"/>
+                                  <TextBlock Text="{Binding MotherVolume, StringFormat=吸取 {0:0.0} µL}" Margin="0,0,12,0"/>
+                                  <TextBlock Text="{Binding DiluentVolume, StringFormat=加稀释液 {0:0.0} µL}"/>
                                 </WrapPanel>
                               </StackPanel>
                             </Border>
                           </DataTemplate>
                         </ItemsControl.ItemTemplate>
                       </ItemsControl>
-                      <TextBlock x:Name="DilutionVolumesText" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,2,0,12"/>
+                      <TextBlock x:Name="DilutionDetailsMessage" Foreground="{DynamicResource Muted}" TextWrapping="Wrap">
+                        <TextBlock.Style>
+                          <Style TargetType="TextBlock">
+                            <Style.Triggers>
+                              <Trigger Property="Text" Value="">
+                                <Setter Property="Visibility" Value="Collapsed"/>
+                              </Trigger>
+                            </Style.Triggers>
+                          </Style>
+                        </TextBlock.Style>
+                      </TextBlock>
                       <ItemsControl x:Name="DilutionIssues">
                         <ItemsControl.ItemTemplate>
                           <DataTemplate>
-                            <Button Click="LocateDilutionIssue" HorizontalContentAlignment="Left" Margin="0,0,0,4"
+                            <Button Click="LocateDilutionIssue" HorizontalContentAlignment="Left" Margin="0,4,0,0"
                                     Foreground="{DynamicResource Warning}">
                               <TextBlock Text="{Binding Label}" TextWrapping="Wrap" TextAlignment="Left"/>
                             </Button>
                           </DataTemplate>
                         </ItemsControl.ItemTemplate>
                       </ItemsControl>
-                      <TextBlock Text="母液用量汇总" FontSize="14" FontWeight="SemiBold" Margin="0,4,0,5"/>
-                      <DataGrid x:Name="UsageGrid" IsReadOnly="True" MaxHeight="260" AutomationProperties.Name="母液用量汇总">
-                        <DataGrid.RowStyle>
-                          <Style TargetType="DataGridRow" BasedOn="{StaticResource {x:Type DataGridRow}}">
-                            <Setter Property="ToolTip" Value="{Binding Issue}"/>
-                          </Style>
-                        </DataGrid.RowStyle>
-                        <DataGrid.Columns>
-                          <DataGridTextColumn Header="瓶位" Binding="{Binding Position}" Width="54"/>
-                          <DataGridTextColumn Header="用量 (µL)" Binding="{Binding Volume, StringFormat=0.0}" Width="*"/>
-                          <DataGridTextColumn Header="可用 (µL)" Binding="{Binding Capacity, StringFormat=0.0}" Width="*"/>
-                          <DataGridTextColumn Header="缺少 (µL)" Binding="{Binding Shortage, StringFormat=0.0}" Width="*"/>
-                        </DataGrid.Columns>
-                      </DataGrid>
                     </StackPanel>
                   </ScrollViewer>
                 </TabItem>
+
               </TabControl>
             </Border>
           </Grid>

@@ -17,11 +17,13 @@ internal sealed record As160Status(As160State State, byte? Sks, long Timestamp)
 
 internal sealed record As160Message(As160Frame Frame, As160Status? Status, long Timestamp)
 {
-    public byte? ResultFor(byte action)
-    {
-        if (Frame.Sequence == 0 || Frame.Command != 0)
-            return null;
+    public byte? ResultFor(byte action) => Frame.Sequence == 0 ? null : ReadResult(action);
+    public byte? ParameterSaveResult => Frame.Sequence == 0 ? ReadResult(0x1D) : null;
 
+    private byte? ReadResult(byte action)
+    {
+        if (Frame.Command != 0)
+            return null;
         var result = Frame.Segments.FirstOrDefault(segment => segment.Function == 0 &&
             segment.Data.Length == 2 && segment.Data[1] == action);
         return result?.Data[0];
@@ -43,6 +45,7 @@ internal sealed class As160Connection : IAsyncDisposable
     private As160Exchange? _active;
     private byte _sequence;
     private As160Status? _status;
+    private long _lastParameterSaveAt;
     private IOException? _failure;
     private bool _disposed;
 
@@ -53,7 +56,15 @@ internal sealed class As160Connection : IAsyncDisposable
     }
 
     public As160Status? Status { get { lock (_sync) return _status; } }
-    public string? Failure { get { lock (_sync) return _failure?.Message; } }
+    public long LastParameterSaveAt => Volatile.Read(ref _lastParameterSaveAt);
+    public string? Failure
+    {
+        get
+        {
+            lock (_sync)
+                return _failure?.Message ?? (_disposed ? "串口已关闭。" : null);
+        }
+    }
 
     public string[] RecentLog()
     {
@@ -112,6 +123,8 @@ internal sealed class As160Connection : IAsyncDisposable
             while (!_stopReading.IsCancellationRequested)
             {
                 var count = _transport.Read(buffer);
+                if (count == 0)
+                    continue;
                 foreach (var received in reader.Feed(buffer.AsSpan(0, count)))
                 {
                     Log("RX", received.Wire, received.Error);
@@ -142,12 +155,16 @@ internal sealed class As160Connection : IAsyncDisposable
                 status = new((As160State)segment.Data[0], segment.Data.Length == 2 ? segment.Data[1] : null, now);
         }
 
+        var message = new As160Message(frame, status, now);
         lock (_sync)
         {
             if (status is not null)
                 _status = status;
-            if (_active is { } exchange && (frame.Sequence == exchange.Sequence || status is not null))
-                exchange.Publish(new(frame, status, now));
+            if (message.ParameterSaveResult is not null)
+                Volatile.Write(ref _lastParameterSaveAt, now);
+            if (_active is { } exchange &&
+                (frame.Sequence == exchange.Sequence || status is not null || message.ParameterSaveResult is not null))
+                exchange.Publish(message);
         }
     }
 

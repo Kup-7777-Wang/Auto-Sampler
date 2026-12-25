@@ -86,13 +86,12 @@ public sealed class DilutionPlanner(InstrumentProfile profile)
             var issues = new[] { factorIssue, sourceIssue, middleIssue, targetIssue }.OfType<string>().Distinct().ToArray();
             var status = issues.Length != 0 ? "配置异常" : !row.Enabled ? "未勾选" :
                 missingMiddle ? "待分配" :
-                level == DilutionLevel.Unset || source is null || target is null ? "待配置" : !calculated ? "待计算" :
-                volumes!.RelativeErrorPercent == 0 ? "就绪" : "精度待确认";
+                level == DilutionLevel.Unset || source is null || target is null ? "待配置" : calculated ? "就绪" : "待计算";
             var message = issues.Length != 0 ? string.Join("；", issues) : status switch
             {
                 "待分配" => "请选择中间瓶，或确认空瓶区域后自动分配",
                 "待配置" => "请填写稀释倍数、母液位置和目标位置",
-                "精度待确认" => "设备允许的相对误差尚未确认",
+
                 _ => null
             };
             results[row] = new(level, status, message, factorIssue, sourceIssue, middleIssue, targetIssue);

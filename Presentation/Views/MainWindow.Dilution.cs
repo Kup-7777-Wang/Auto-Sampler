@@ -48,6 +48,7 @@ public partial class MainWindow
     {
         _dilutionSettings = _dilutionSettings with { Confirmed = false };
         _dilutionCalculated = false;
+        _dilutionDispatched = false;
         _dilutionAllocationRows.Clear();
         _dilutionPositionTarget = default;
         RefreshDilution();
@@ -69,7 +70,8 @@ public partial class MainWindow
                 row.Configuration = config;
 
             var notices = _dilutionPlan.Rows.Where(entry => entry.Value.HasIssue ||
-                    (entry.Key.Enabled && entry.Value.Status is "待分配" or "精度待确认"))
+                    (entry.Key.Enabled && (entry.Value.Status == "待分配" ||
+                        _dilutionCalculated && entry.Value.Status == "待配置")))
                 .Select(entry => new DilutionNotice(entry.Key, entry.Value.Message ?? entry.Value.Status)).ToArray();
             DilutionIssues.ItemsSource = notices;
             _noticeIndex = 0;
@@ -80,12 +82,12 @@ public partial class MainWindow
             var enabled = _dilutionPlan.Rows.Count(entry => entry.Key.Enabled);
             var complete = _dilutionPlan.Previews.Keys.Count(row => row.Enabled);
             var caption = _dilutionCalculated
-                ? _dilutionPlan.IsComplete ? $"已计算 {complete} 项 · 量化预览" : enabled == 0 ? "没有已勾选的稀释任务" : "配置或用量校验未通过 · 请检查异常行"
+                ? _dilutionPlan.IsComplete ? $"已计算 {complete} 项" : enabled == 0 ? "没有已勾选的稀释任务" : "请检查稀释配置"
                 : $"定容 {Profile.FillVolume:0} µL · 母液可用 {Profile.SourceCapacity:0} µL/瓶";
             DilutionNote.Text = allocationText ?? caption;
             DilutionNote.SetResourceReference(TextBlock.ForegroundProperty,
                 notices.Length > 0 || allocationText is not null ? "Warning" : "Muted");
-            UsageGrid.ItemsSource = _dilutionPlan.Usage;
+
             UpdateDilutionDetails();
             QueueTrayRefresh(DilutionTrayMap);
             return allocation;
@@ -111,11 +113,16 @@ public partial class MainWindow
     private void CalculateDilution(object sender, RoutedEventArgs e)
     {
         SequenceGridEditing.Commit(DilutionGrid);
+        PrepareDilutionCalculation();
+        StatusLine.Text = DilutionNote.Text;
+    }
+
+    private void PrepareDilutionCalculation()
+    {
         if (_dilutionAllocationRows.Count != 0)
             RefreshDilution();
         _dilutionCalculated = true;
         RefreshDilution();
-        StatusLine.Text = DilutionNote.Text;
         ShowDilutionDetails(true);
         DilutionDetails.SelectedItem = DilutionResultTab;
     }
@@ -127,31 +134,18 @@ public partial class MainWindow
         var row = SequenceTableView.ViewedCell(DilutionGrid).Item as DilutionRow ?? Dilutions.FirstOrDefault();
         if (row is null || !plan.Rows.TryGetValue(row, out var result))
         {
-            DilutionSample.Text = "请选择序列行";
-            DilutionRoute.Text = "";
-            DilutionVolumesText.Text = "";
+            DilutionSample.Text = "请选择一行稀释任务";
+            DilutionDetailsMessage.Text = "";
             DilutionStepCards.ItemsSource = null;
             return;
         }
 
-        DilutionSample.Text = $"第 {row.Number} 行 · {(string.IsNullOrWhiteSpace(row.Name) ? "未命名样品" : row.Name)}" +
-            $" · {(string.IsNullOrWhiteSpace(row.Factor) ? "倍数未填写" : row.Factor + " 倍")} · {result.LevelText}";
-        if (plan.Previews.TryGetValue(row, out var volume))
-        {
-            DilutionRoute.Text = string.Join("  →  ", volume.Steps.Select(step => step.Source).Append(volume.Steps[^1].Destination));
-            DilutionStepCards.ItemsSource = volume.Steps;
-            DilutionVolumesText.Text = $"目标 {volume.TargetFactor:0.######} 倍 · 量化后 {volume.ActualFactor:0.######} 倍" +
-                $" · 相对误差 {volume.RelativeErrorPercent:0.######}%\n" +
-                $"原始母液 {volume.SourceVolume:0.0} µL · 稀释液 {volume.DiluentVolume:0.0} µL" +
-                $" · 中间瓶 {volume.Steps.Count - 1} · 目标瓶 1" +
-                (result.Message is { } message ? $"\n{message}" : "");
-        }
-        else
-        {
-            DilutionRoute.Text = "";
-            DilutionStepCards.ItemsSource = null;
-            DilutionVolumesText.Text = result.Message ?? "选中并填写瓶位后显示稀释步骤";
-        }
+        var name = string.IsNullOrWhiteSpace(row.Name) ? "" : $" · {row.Name.Trim()}";
+        var factor = string.IsNullOrWhiteSpace(row.Factor) ? "" : $" · {row.Factor} 倍";
+        DilutionSample.Text = $"第 {row.Number} 行{name}{factor}";
+        var steps = plan.Previews.GetValueOrDefault(row)?.Steps;
+        DilutionStepCards.ItemsSource = steps;
+        DilutionDetailsMessage.Text = steps is null ? result.Message ?? "请填写瓶位和稀释倍数。" : "";
     }
 
     private void LocateNextDilutionIssue(object sender, RoutedEventArgs e)

@@ -10,7 +10,7 @@ dotnet run --project Autosampler.csproj
 ## 操作
 
 1. 在「进样器方法」新建并保存，或导入已有方法文件。默认方法目录为 `%LOCALAPPDATA%\IonAutosampler\Methods\ic-160`，程序启动时自动读取这里的方法。点击「打开方法目录」可查看位置，点击「导出方法」可保存可分享的副本。
-2. 在「进样序列」右键插入行，编辑瓶位、进样量和采集时间，双击方法单元格选择方法。采集时间输入单位为分钟，倒计时按秒显示。勾选要执行的行后点击「开始模拟」。
+2. 在「进样序列」右键插入行，编辑瓶位、进样量和采集时间，双击方法单元格选择方法。采集时间输入单位为分钟，倒计时按秒显示。仪器就绪后勾选要执行的行，点击「开始序列」。
 3. 填充时在同一列选择连续单元格，第一格提供起始值，再在选区内右键。瓶位顺序为 L-1 至 L-80，再到 R-1 至 R-80。
 4. 在「稀释序列」输入瓶位和倍数并点击「计算稀释」。超过 100 倍时填写中间瓶位。总倍数须在 1 至 10,000 之间。
 5. 三类文件均采用带版本的 JSON。进样序列保存所引用的方法参数，方便重新打开时恢复同一配置。
@@ -30,4 +30,17 @@ dotnet run --project Autosampler.csproj
 
 ## 型号接入
 
-在 `Domain/Instruments/InstrumentProfile.cs` 中设置型号、托盘布局和稀释参数。设备驱动实现 `Application/Devices/IInjectionDevice.cs` 中的接口，`InjectUntilValveSwitchedAsync` 在收到切阀事件时完成。发布版使用模拟设备。
+在 `Domain/Instruments/InstrumentProfile.cs` 中设置型号、托盘布局和稀释参数。设备驱动实现 `Application/Devices/IInjectionDevice.cs` 中的接口。普通启动等待实机连接，开发调试可用 `dotnet run --project Autosampler.csproj -- --simulate` 进入模拟模式。
+
+## AS160 串口
+
+1. 点击标题栏「连接设备」，选择 COM 口后点击「连接」。软件会自动查询并等待设备就绪。设备首次收到有效查询时会选择 RS232 控制端并启动自检。
+2. 进样采用单通道，体积单位为 µL，进样量须大于 0。每针采用固件默认后洗。收到跑谱图通知并确认阀状态后开始计时。采集结束且设备返回空闲后才继续下一针。
+3. 在「稀释序列」核对稀释步骤后点击「开始稀释」。设备逐组执行已计算的用量。每组从下发到设备回空闲有 30 分钟时限。
+4. 通信或动作异常后，可用「停止并恢复」处理。断开连接后仍可编辑和计算序列。
+
+离线验证使用模拟传输，不会打开实际串口。
+
+```powershell
+dotnet run --project Tests/As160Serial/Autosampler.As160Serial.Tests.csproj
+```

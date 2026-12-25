@@ -77,7 +77,7 @@ foreach (var factor in new[] { 101m, 333m, 666m, 999m })
         True(preview.RelativeErrorPercent > 0);
         Equal(Math.Abs(preview.ActualFactor - factor) / factor * 100m, preview.RelativeErrorPercent);
         True(preview.Steps.All(step => step.MotherVolume % .1m == 0 && step.DiluentVolume % .1m == 0));
-        Equal("精度待确认", result.Rows[row].Status);
+        Equal("就绪", result.Rows[row].Status);
     });
 
 Verify("500 → 50 释放、50 → 500 分配、500 → 1000 保留", () =>

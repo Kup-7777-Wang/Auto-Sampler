@@ -40,6 +40,9 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     private string? _dilutionPath;
     private bool _injectionDirty;
     private bool _showInjectionValidation;
+    private readonly InjectionRunCursor _simulationCursor = new();
+    private readonly InjectionRunCursor _deviceCursor = new();
+    private InjectionRunCursor InjectionCursor => UsesSimulation ? _simulationCursor : _deviceCursor;
     private bool _dilutionDirty;
     private CancellationTokenSource? _running;
     private readonly HashSet<SampleTrayView> _pendingTrayRefresh = [];
@@ -50,17 +53,16 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     public ObservableCollection<DilutionRow> Dilutions { get; } = [];
     public ObservableCollection<InjectorMethod> Methods { get; } = [];
     public string MethodDirectory => _methodLibrary.DirectoryPath;
-    public string DeviceModeText => _useAs160 && _as160Device is { } device
-        ? $"实机 · {device.Port}" : UsesSimulation ? "模拟设备" : "设备状态未知";
+
     public string TrayStatusText => string.Join("  /  ", Profile.Trays.Select(tray =>
         $"{(tray.Label == "L" ? "左盘" : tray.Label == "R" ? "右盘" : tray.Label)} {tray.Positions} 位")) + $"    ·    {DeviceModeText}";
 
-    public MainWindow() : this(InstrumentProfile.Ic160, new SimulatedInjectionDevice()) { }
+    public MainWindow() : this(InstrumentProfile.Ic160, null, MethodLibraryStore.ForProfile(InstrumentProfile.Ic160.Id)) { }
 
     public MainWindow(InstrumentProfile profile, IInjectionDevice device)
         : this(profile, device, MethodLibraryStore.ForProfile(profile.Id)) { }
 
-    internal MainWindow(InstrumentProfile profile, IInjectionDevice device, MethodLibraryStore methodLibrary)
+    internal MainWindow(InstrumentProfile profile, IInjectionDevice? device, MethodLibraryStore methodLibrary)
     {
         Profile = profile;
         _dilutionPlanner = new(profile);
@@ -75,7 +77,12 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         _injectionMapMinWidth = InjectionMapColumn.MinWidth;
         _dilutionDetailsMinWidth = DilutionDetailsColumn.MinWidth;
         DataContext = this;
-        Injections.CollectionChanged += (_, _) => QueueTrayRefresh(InjectionTrayMap);
+        Injections.CollectionChanged += (_, change) =>
+        {
+            _simulationCursor.Update(change);
+            _deviceCursor.Update(change);
+            QueueTrayRefresh(InjectionTrayMap);
+        };
         Dilutions.CollectionChanged += (_, _) => QueueTrayRefresh(DilutionTrayMap);
         MethodWash.ItemsSource = new Choice<WashMode>[]
         {
@@ -92,18 +99,22 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         UpdateSequenceSummary(TrayViewMode.Injection);
         UpdateSequenceSummary(TrayViewMode.Dilution);
         LoadMethodLibrary();
+        UpdateDeviceControls();
     }
 
     private sealed record Choice<T>(string Label, T Value);
 
     private void UpdateFileNames()
     {
-        InjectionFileName.Text = Label(_injectionPath, _injectionDirty);
-        DilutionFileName.Text = Label(_dilutionPath, _dilutionDirty);
+        UpdateFileCaption(InjectionFileName, _injectionPath, _injectionDirty);
+        UpdateFileCaption(DilutionFileName, _dilutionPath, _dilutionDirty);
     }
 
-    private static string Label(string? path, bool dirty) =>
-        $"{(path is null ? "未命名" : Path.GetFileName(path))}{(dirty ? " *" : "")}";
+    private static void UpdateFileCaption(TextBlock caption, string? path, bool dirty)
+    {
+        caption.Visibility = path is null ? Visibility.Collapsed : Visibility.Visible;
+        caption.Text = path is null ? "" : Path.GetFileName(path) + (dirty ? " *" : "");
+    }
 
     private void Attach(SequenceRow row)
     {
@@ -377,16 +388,31 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         }
     }
 
-    private void InsertInjection(object sender, RoutedEventArgs e) => Insert(InjectionGrid, Injections, 1, true);
-    private void InsertDilution(object sender, RoutedEventArgs e) => Insert(DilutionGrid, Dilutions, 1, false);
-    private void InsertMultipleInjection(object sender, RoutedEventArgs e) => Insert(InjectionGrid, Injections, SequenceGridEditing.PromptCount(this, InjectionGrid), true);
-    private void InsertMultipleDilution(object sender, RoutedEventArgs e) => Insert(DilutionGrid, Dilutions, SequenceGridEditing.PromptCount(this, DilutionGrid), false);
+    private void InsertInjection(object sender, RoutedEventArgs e) => InsertInjectionRows(1);
+    private void InsertDilution(object sender, RoutedEventArgs e) => InsertDilutionRows(1);
 
-    private void Insert<T>(DataGrid grid, ObservableCollection<T> rows, int count, bool injection)
-        where T : SequenceRow, new()
+    private void InsertMultipleInjection(object sender, RoutedEventArgs e) =>
+        InsertInjectionRows(SequenceGridEditing.PromptCount(this, InjectionGrid));
+
+    private void InsertMultipleDilution(object sender, RoutedEventArgs e) =>
+        InsertDilutionRows(SequenceGridEditing.PromptCount(this, DilutionGrid));
+
+    private void InsertInjectionRows(int count) =>
+        Insert(InjectionGrid, Injections, count, true, source => source?.CopyConfiguration() ?? new());
+
+    private void InsertDilutionRows(int count) =>
+        Insert(DilutionGrid, Dilutions, count, false, source => source?.CopyConfiguration() ?? new());
+
+    private void Insert<T>(DataGrid grid, ObservableCollection<T> rows, int count, bool injection,
+        Func<T?, T> create) where T : SequenceRow
     {
-        if (count == 0) return;
-        SequenceGridEditing.Insert(grid, rows, count, row => Attach(row));
+        if (count == 0)
+            return;
+        if (!SequenceGridEditing.Insert(grid, rows, count, create, row => Attach(row)))
+        {
+            StatusLine.Text = "当前编辑无法提交，请修正后再插入。";
+            return;
+        }
         MarkChanged(injection);
         StatusLine.Text = $"已插入 {count} 行。";
     }
@@ -669,7 +695,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     private void RunInjection(object sender, RoutedEventArgs e)
     {
-        if (_running is not null || _exitInProgress || _serialSettingsOpen || _recoveringAs160) return;
+        if (_running is not null || _exitInProgress || _serialSettingsOpen || _diagnosticsOpen || _recoveringAs160) return;
         if (!SequenceGridEditing.Commit(InjectionGrid))
         {
             var message = InjectionGrid.CurrentItem is InjectionRow row
@@ -689,58 +715,71 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         }
         if (jobs.Count == 0)
         {
-            ShowInjectionStartWarning([], Injections.Count == 0
-                ? "进样序列为空，请先添加进样行。"
-                : "请至少勾选一行进样任务。");
+            var message = Injections.Count == 0 ? "进样序列为空，请先添加进样行。"
+                : InjectionCursor.NextIndex >= Injections.Count ? "已到序列末尾，请添加新的进样行。"
+                : InjectionCursor.NextIndex > 0 ? "续跑位置之后没有勾选的进样任务。"
+                : "请至少勾选一行进样任务。";
+            ShowInjectionStartWarning([], message);
             return;
         }
-        if (CheckAs160Start(jobs, issues))
-            _injectionRunTask = RunInjectionAsync(jobs);
+        if (InjectionDevice is not { } device)
+        {
+            ShowInjectionStartWarning([], "请先连接 AS160。");
+            return;
+        }
+        if (CheckAs160Start(device))
+            _sequenceRunTask = RunInjectionAsync(device, jobs);
     }
 
-    private async Task<bool> RunInjectionAsync(IReadOnlyList<InjectionJob> jobs)
+    private async Task RunInjectionAsync(IInjectionDevice device, IReadOnlyList<InjectionJob> jobs)
     {
-        using var cancellation = new CancellationTokenSource();
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(_shutdown.Token);
         _running = cancellation;
         SetRunning(true);
+        var cursor = InjectionCursor;
         var mode = UsesSimulation ? "模拟" : "实机";
-        StatusLine.Text = $"{mode}运行 {jobs.Count} 针，收到切阀通知后开始采集倒计时。";
+        InjectionRow? attempted = null;
+        StatusLine.Text = $"{mode}从第 {jobs[0].Row.Number} 行运行，共 {jobs.Count} 针。";
         try
         {
-            await new InjectionSequenceRunner(InjectionDevice).RunAsync(jobs, cancellation.Token);
+            await new InjectionSequenceRunner(device).RunAsync(jobs, cancellation.Token, row =>
+            {
+                attempted = row;
+                cursor.RecordAttempt(Injections.IndexOf(row));
+            }, _shutdown.Token);
             StatusLine.Text = $"{mode}序列已完成，共 {jobs.Count} 针。";
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
-            foreach (var job in jobs.Where(job => job.Row.Status != "已完成"))
-                job.Row.Status = "已停止";
+            if (attempted is { Status: not "已完成" })
+                attempted.Status = "已停止";
             StatusLine.Text = "序列已停止。";
         }
         catch (Exception error)
         {
+            if (attempted is { Status: not "已完成" })
+                attempted.Status = "运行异常";
             StatusLine.Text = $"序列异常：{error.Message}";
             if (!_exitInProgress)
                 MessageBox.Show(this, error.Message, "序列异常", MessageBoxButton.OK, MessageBoxImage.Warning);
-            return false;
         }
         finally
         {
             _running = null;
             SetRunning(false);
         }
-        return true;
     }
 
     private IReadOnlyList<InjectionJob> BuildJobs(List<SequenceValidationIssue> issues)
     {
         var jobs = new List<InjectionJob>();
         var rowIssues = new List<SequenceValidationIssue>();
-        foreach (var row in Injections)
+        foreach (var row in Injections.Skip(InjectionCursor.NextIndex))
         {
             row.Progress = 0;
             row.TimeProgress = "—";
             rowIssues.Clear();
-            if (InjectionValidation.Check(row, Profile, rowIssues) is { } job)
+            if (InjectionValidation.Check(row, Profile, rowIssues, requirePositiveVolume: !UsesSimulation) is { } job)
                 jobs.Add(job);
             UpdateInjectionErrorMarks(row, rowIssues);
             issues.AddRange(rowIssues);
@@ -750,10 +789,10 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     private void RefreshInjectionValidation(InjectionRow row)
     {
-        if (!_showInjectionValidation)
+        if (!_showInjectionValidation || Injections.IndexOf(row) < InjectionCursor.NextIndex)
             return;
         var issues = new List<SequenceValidationIssue>();
-        InjectionValidation.Check(row, Profile, issues);
+        InjectionValidation.Check(row, Profile, issues, requirePositiveVolume: !UsesSimulation);
         UpdateInjectionErrorMarks(row, issues);
     }
 
@@ -792,24 +831,33 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     private void SetRunning(bool running)
     {
-        UpdateWorkbenchStatus();
         UpdateDeviceControls();
         InjectionGrid.IsReadOnly = running;
         if (running)
             _positionTargets.Remove(InjectionGrid);
         UpdatePositionEntryHint(InjectionGrid);
         InjectionFileActions.IsEnabled = !running;
+        var lockDilution = running && _dilutionRunning;
+        DilutionGrid.IsReadOnly = lockDilution;
+        DilutionFileActions.IsEnabled = !lockDilution;
+        CalculateDilutionButton.IsEnabled = !lockDilution;
+        if (lockDilution)
+            ExitDilutionPositionMode();
     }
 
-    private async void StopInjection(object sender, RoutedEventArgs e)
+    private async void StopSequence(object sender, RoutedEventArgs e)
     {
         if (_running is not null)
-            StopInjectionRun();
+        {
+            if (!_running.IsCancellationRequested && _as160Device is not null)
+                StatusLine.Text = "正在停止实机序列并等待设备恢复空闲。";
+            StopActiveSequence();
+        }
         else
-            await RecoverAs160Async();
+            await (_deviceRecoveryTask = RecoverAs160Async());
     }
 
-    private void StopInjectionRun() => _running?.Cancel();
+    private void StopActiveSequence() => _running?.Cancel();
 
     private void NewMethod(object sender, RoutedEventArgs e)
     {

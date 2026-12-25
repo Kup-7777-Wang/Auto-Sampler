@@ -4,13 +4,17 @@
     <TargetFramework>net10.0-windows</TargetFramework>
     <UseWPF>true</UseWPF>
     <EnableDefaultApplicationDefinition>false</EnableDefaultApplicationDefinition>
+    <EnableDefaultPageItems>false</EnableDefaultPageItems>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AssemblyName>IonAutosampler</AssemblyName>
   </PropertyGroup>
   <ItemGroup>
+    <Page Include="Presentation/**/*.xaml" Exclude="Presentation/App.xaml" />
     <ApplicationDefinition Include="Presentation/App.xaml" />
+    <Resource Include="Presentation/Assets/OperationGuide/*.jpg;Presentation/Assets/OperationGuide/*.png" />
     <Compile Remove="Tests/**/*.cs" />
+    <InternalsVisibleTo Include="Autosampler.As160Serial.Tests" />
     <PackageReference Include="System.IO.Ports" Version="10.0.16" />
   </ItemGroup>
 </Project>

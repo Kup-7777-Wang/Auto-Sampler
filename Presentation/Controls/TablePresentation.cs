@@ -42,9 +42,9 @@ public sealed class SequenceStatusToneConverter : IValueConverter
 {
     public object Convert(object value, Type targetType, object? parameter, CultureInfo culture) => value switch
     {
-        "等待切阀" or "采集中" or "运行中" => StatusTone.Running,
+        "等待切阀" or "采集中" or "等待设备完成" or "运行中" => StatusTone.Running,
         "已完成" or "已计算" or "正常" or "就绪" => StatusTone.Complete,
-        "已停止" or "待分配" or "精度待确认" => StatusTone.Stopped,
+        "已停止" or "待分配" => StatusTone.Stopped,
         "未勾选" or "跳过" or "已跳过" => StatusTone.Skipped,
         null or "" or "待处理" or "待进样" or "待配置" or "待计算" => StatusTone.Idle,
         _ => StatusTone.Error
