@@ -14,14 +14,14 @@
             BorderBrush="#D6E2ED" CornerRadius="5">
       <DataGrid x:Name="ErrorGrid" IsReadOnly="True" RowHeight="37" ColumnHeaderHeight="34"
                 SelectionUnit="FullRow" SelectionMode="Single" CanUserResizeRows="False" CanUserResizeColumns="False"
-                RowBackground="White" AlternatingRowBackground="#F7F9FC" HorizontalGridLinesBrush="#E3EAF1"
+                RowBackground="{DynamicResource Surface}" AlternatingRowBackground="{DynamicResource Alternate}" HorizontalGridLinesBrush="{DynamicResource Line}"
                 ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto"
                 AutomationProperties.Name="进样序列校验错误明细" PreviewMouseDoubleClick="LocateDoubleClick"
                 Margin="1">
         <DataGrid.ColumnHeaderStyle>
           <Style TargetType="DataGridColumnHeader" BasedOn="{StaticResource {x:Type DataGridColumnHeader}}">
-            <Setter Property="Background" Value="#E8EFF6"/>
-            <Setter Property="Foreground" Value="#1E3448"/>
+            <Setter Property="Background" Value="{DynamicResource HeaderFill}"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextMain}"/>
             <Setter Property="Padding" Value="10,0"/>
           </Style>
         </DataGrid.ColumnHeaderStyle>
@@ -29,10 +29,10 @@
           <Style TargetType="DataGridRow">
             <Style.Triggers>
               <Trigger Property="IsMouseOver" Value="True">
-                <Setter Property="Background" Value="#EDF8F6"/>
+                <Setter Property="Background" Value="{DynamicResource HoverFill}"/>
               </Trigger>
               <Trigger Property="IsSelected" Value="True">
-                <Setter Property="Background" Value="#DDF4F0"/>
+                <Setter Property="Background" Value="{DynamicResource SelectedFill}"/>
               </Trigger>
             </Style.Triggers>
           </Style>
@@ -52,7 +52,7 @@
           <DataGridTemplateColumn Header="受影响序列" Width="140">
             <DataGridTemplateColumn.CellTemplate>
               <DataTemplate>
-                <TextBlock Text="{Binding RowRange}" TextTrimming="CharacterEllipsis" Foreground="#435C72">
+                <TextBlock Text="{Binding RowRange}" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource ToolbarText}">
                   <TextBlock.ToolTip>
                     <ToolTip MaxWidth="450">
                       <TextBlock Text="{Binding AffectedRowsDetail}" TextWrapping="Wrap"/>
@@ -85,14 +85,14 @@
           <DataGridTemplateColumn Header="操作" Width="78">
             <DataGridTemplateColumn.HeaderStyle>
               <Style TargetType="DataGridColumnHeader" BasedOn="{StaticResource {x:Type DataGridColumnHeader}}">
-                <Setter Property="Background" Value="#E8EFF6"/>
+                <Setter Property="Background" Value="{DynamicResource HeaderFill}"/>
                 <Setter Property="HorizontalContentAlignment" Value="Center"/>
               </Style>
             </DataGridTemplateColumn.HeaderStyle>
             <DataGridTemplateColumn.CellTemplate>
               <DataTemplate>
                 <Button Style="{StaticResource ToolbarButton}" Content="定位" Margin="0" Padding="5,2"
-                        MinHeight="28" HorizontalAlignment="Center" Foreground="#008578" Click="LocateClick"
+                        MinHeight="28" HorizontalAlignment="Center" Foreground="{DynamicResource TealHover}" Click="LocateClick"
                         controls:WorkbenchIcon.Geometry="{StaticResource IconLocate}"/>
               </DataTemplate>
             </DataGridTemplateColumn.CellTemplate>

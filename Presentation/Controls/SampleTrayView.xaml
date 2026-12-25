@@ -18,12 +18,20 @@
         <Setter.Value>
           <ControlTemplate TargetType="Button">
             <Grid>
-              <Ellipse Fill="{TemplateBinding Background}" Stroke="{TemplateBinding BorderBrush}" StrokeThickness="1"/>
-              <Ellipse x:Name="SelectionRing" Stroke="{DynamicResource TraySelected}" StrokeThickness="2.8"
+              <Ellipse x:Name="Bottle" Fill="{TemplateBinding Background}" Stroke="{TemplateBinding BorderBrush}" StrokeThickness="1"/>
+              <Ellipse x:Name="SelectionRing" Margin="-1.5" Stroke="{DynamicResource TraySelected}" StrokeThickness="2.8"
                        Visibility="Collapsed" IsHitTestVisible="False"/>
               <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+              <Path x:Name="SharedMark" HorizontalAlignment="Right" VerticalAlignment="Top" Visibility="Collapsed"
+                    Data="M 4,0 L 8,4 4,8 0,4 Z" Fill="{DynamicResource TrayRightText}" Stroke="White" IsHitTestVisible="False"/>
             </Grid>
             <ControlTemplate.Triggers>
+              <DataTrigger Binding="{Binding IsShared}" Value="True">
+                <Setter TargetName="SharedMark" Property="Visibility" Value="Visible"/>
+              </DataTrigger>
+              <DataTrigger Binding="{Binding ExecutionTone}" Value="{x:Static local:StatusTone.Skipped}">
+                <Setter TargetName="Bottle" Property="StrokeDashArray" Value="3,2"/>
+              </DataTrigger>
               <DataTrigger Binding="{Binding IsOnCurrentRow}" Value="True">
                 <Setter TargetName="SelectionRing" Property="Visibility" Value="Visible"/>
                 <Setter TargetName="SelectionRing" Property="StrokeThickness" Value="1.6"/>
@@ -64,10 +72,25 @@
           <Setter Property="Background" Value="{DynamicResource TrayMultiple}"/>
           <Setter Property="BorderBrush" Value="{DynamicResource TrayMultipleLine}"/>
         </DataTrigger>
+        <DataTrigger Binding="{Binding IsPartial}" Value="True">
+          <Setter Property="Background" Value="{DynamicResource TrayRightText}"/>
+          <Setter Property="BorderBrush" Value="{DynamicResource TrayRightText}"/>
+          <Setter Property="Foreground" Value="White"/>
+        </DataTrigger>
+        <DataTrigger Binding="{Binding ExecutionTone}" Value="{x:Static local:StatusTone.Skipped}">
+          <Setter Property="Background" Value="{DynamicResource StateSkippedFill}"/>
+          <Setter Property="BorderBrush" Value="{DynamicResource ScrollThumb}"/>
+          <Setter Property="Foreground" Value="{DynamicResource StateSkippedText}"/>
+        </DataTrigger>
+        <DataTrigger Binding="{Binding ExecutionTone}" Value="{x:Static local:StatusTone.Stopped}">
+          <Setter Property="Background" Value="{DynamicResource StateStoppedFill}"/>
+          <Setter Property="BorderBrush" Value="{DynamicResource StateStoppedText}"/>
+          <Setter Property="Foreground" Value="{DynamicResource StateStoppedText}"/>
+        </DataTrigger>
         <DataTrigger Binding="{Binding ExecutionTone}" Value="{x:Static local:StatusTone.Running}">
           <Setter Property="Background" Value="{DynamicResource TrayRunning}"/>
           <Setter Property="BorderBrush" Value="{DynamicResource TrayRunningLine}"/>
-          <Setter Property="Foreground" Value="White"/>
+          <Setter Property="Foreground" Value="{DynamicResource Navy}"/>
           <Setter Property="FontWeight" Value="SemiBold"/>
         </DataTrigger>
         <DataTrigger Binding="{Binding ExecutionTone}" Value="{x:Static local:StatusTone.Complete}">
@@ -108,11 +131,10 @@
     <Style x:Key="FactValue" TargetType="TextBlock">
       <Setter Property="Foreground" Value="{DynamicResource TextMain}"/>
       <Setter Property="FontSize" Value="12"/>
-      <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+      <Setter Property="TextWrapping" Value="Wrap"/>
     </Style>
     <DataTemplate x:Key="InjectionFacts">
-      <Grid>
-        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+      <WrapPanel ItemWidth="178">
         <StackPanel Margin="0,0,4,0">
           <DockPanel Margin="0,0,5,5">
             <TextBlock DockPanel.Dock="Left" Style="{StaticResource FactLabel}" Text="序列行"/>
@@ -120,34 +142,31 @@
           </DockPanel>
           <DockPanel Margin="0,0,5,5">
             <TextBlock DockPanel.Dock="Left" Style="{StaticResource FactLabel}" Text="进样量"/>
-            <TextBlock Style="{StaticResource FactValue}" Text="{Binding Row.Volume, StringFormat={}{0} µL}" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+            <TextBlock Style="{StaticResource FactValue}" Text="{Binding Volume}" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
           </DockPanel>
           <DockPanel Margin="0,0,5,5">
             <TextBlock DockPanel.Dock="Left" Style="{StaticResource FactLabel}" Text="进样器方法"/>
             <TextBlock Style="{StaticResource FactValue}" Text="{Binding Row.Method.DisplayName, TargetNullValue=—, FallbackValue=—}" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
           </DockPanel>
         </StackPanel>
-        <Border Grid.Column="1" BorderThickness="1,0,0,0" BorderBrush="{DynamicResource Line}" Padding="10,0,0,0">
-          <StackPanel>
+        <StackPanel>
           <DockPanel Margin="0,0,5,5">
             <TextBlock DockPanel.Dock="Left" Style="{StaticResource FactLabel}" Text="样品盘"/>
             <TextBlock Style="{StaticResource FactValue}" Text="{Binding TrayName}" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
           </DockPanel>
           <DockPanel Margin="0,0,5,5">
             <TextBlock DockPanel.Dock="Left" Style="{StaticResource FactLabel}" Text="采集时间"/>
-            <TextBlock Style="{StaticResource FactValue}" Text="{Binding Row.AcquisitionTime, StringFormat={}{0} min}" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+            <TextBlock Style="{StaticResource FactValue}" Text="{Binding AcquisitionTime}" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
           </DockPanel>
           <DockPanel Margin="0,0,5,5">
             <TextBlock DockPanel.Dock="Left" Style="{StaticResource FactLabel}" Text="物理位置"/>
             <TextBlock Style="{StaticResource FactValue}" Text="{Binding Location}" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
           </DockPanel>
-          </StackPanel>
-        </Border>
-      </Grid>
+        </StackPanel>
+      </WrapPanel>
     </DataTemplate>
     <DataTemplate x:Key="DilutionFacts">
-      <Grid>
-        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+      <WrapPanel ItemWidth="178">
         <StackPanel Margin="0,0,4,0">
           <DockPanel Margin="0,0,5,5">
             <TextBlock DockPanel.Dock="Left" Style="{StaticResource FactLabel}" Text="序列行"/>
@@ -159,11 +178,10 @@
           </DockPanel>
           <DockPanel Margin="0,0,5,5">
             <TextBlock DockPanel.Dock="Left" Style="{StaticResource FactLabel}" Text="中间瓶位"/>
-            <TextBlock Style="{StaticResource FactValue}" Text="{Binding Row.Intermediate}" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+            <TextBlock Style="{StaticResource FactValue}" Text="{Binding Intermediate}" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
           </DockPanel>
         </StackPanel>
-        <Border Grid.Column="1" BorderThickness="1,0,0,0" BorderBrush="{DynamicResource Line}" Padding="10,0,0,0">
-          <StackPanel>
+        <StackPanel>
           <DockPanel Margin="0,0,5,5">
             <TextBlock DockPanel.Dock="Left" Style="{StaticResource FactLabel}" Text="稀释倍数"/>
             <TextBlock Style="{StaticResource FactValue}" Text="{Binding Row.Factor}" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
@@ -176,19 +194,29 @@
             <TextBlock DockPanel.Dock="Left" Style="{StaticResource FactLabel}" Text="物理位置"/>
             <TextBlock Style="{StaticResource FactValue}" Text="{Binding Location}" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
           </DockPanel>
-          </StackPanel>
-        </Border>
-      </Grid>
+        </StackPanel>
+      </WrapPanel>
     </DataTemplate>
   </UserControl.Resources>
   <Grid TextElement.Foreground="{DynamicResource TextMain}">
     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
     <DockPanel x:Name="MapHeader" Margin="0,0,0,4">
+      <StackPanel x:Name="OverviewTools" DockPanel.Dock="Right" Orientation="Horizontal" Visibility="Collapsed">
+        <Button x:Name="NextShared" Visibility="Collapsed" Click="ShowNextShared" Margin="0,0,10,0"
+                Foreground="{DynamicResource TrayRightText}" ToolTip="紫色菱形标出进样与稀释共用的瓶位，点击依次核对"/>
+        <TextBlock Text="瓶位" VerticalAlignment="Center" Margin="0,0,6,0"/>
+        <TextBox x:Name="PositionSearch" Width="80" Height="32" VerticalContentAlignment="Center"
+                 AutomationProperties.Name="查找瓶位" ToolTip="输入 L-1 或 R-1，按 Enter 查找" PreviewKeyDown="SearchKeyDown"/>
+        <Button Content="查找" Margin="5,0,12,0" Click="SearchPosition" local:WorkbenchIcon.Geometry="{StaticResource IconLocate}"/>
+        <Button x:Name="ChecklistButton" Content="装瓶清单…" Click="OpenChecklist" ToolTipService.ShowOnDisabled="True"/>
+      </StackPanel>
       <Button x:Name="OverviewButton" DockPanel.Dock="Right" Content="放大查看" Visibility="Collapsed" Click="OpenOverview"
               local:WorkbenchIcon.Geometry="{StaticResource IconZoom}" Padding="9,3" MinHeight="29" AutomationProperties.Name="放大查看样品盘"/>
       <TextBlock x:Name="LayoutCaption" Text="样品盘映射" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"/>
     </DockPanel>
     <StackPanel x:Name="LegendBand" Grid.Row="1">
+      <TextBlock x:Name="SearchMessage" Visibility="Collapsed" Margin="0,2,0,4" TextWrapping="Wrap"
+                 Foreground="{DynamicResource Warning}" AutomationProperties.LiveSetting="Polite" HorizontalAlignment="Right"/>
       <ItemsControl x:Name="LegendItems" Margin="0,2,0,7"
                     ToolTip="单击瓶位单元格后，可从盘面填入瓶号。浏览时点击瓶位可查看引用。">
         <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
@@ -205,7 +233,7 @@
       <TextBlock x:Name="PositionEntryHint" Visibility="Collapsed" Margin="0,0,0,6" TextWrapping="Wrap"
                  Foreground="{DynamicResource TealHover}" FontSize="12"/>
     </StackPanel>
-    <ScrollViewer x:Name="TrayScroll" Grid.Row="2" VerticalScrollBarVisibility="Auto"
+    <ScrollViewer x:Name="TrayScroll" Grid.Row="2" SizeChanged="ReflowTray" VerticalScrollBarVisibility="Auto"
                   HorizontalScrollBarVisibility="Disabled" Focusable="False">
       <Grid>
         <Grid.ColumnDefinitions><ColumnDefinition x:Name="RacksColumn" Width="*"/>
@@ -245,7 +273,7 @@
                         <ItemsControl.ItemTemplate>
                           <DataTemplate>
                             <Button Content="{Binding Number}" Style="{StaticResource Well}" ToolTip="{Binding Description}"
-                                    AutomationProperties.Name="{Binding Position}" HorizontalAlignment="Center"
+                                    AutomationProperties.Name="{Binding Position}" AutomationProperties.HelpText="{Binding Description}" HorizontalAlignment="Center"
                                     VerticalAlignment="Center" PreviewMouseLeftButtonDown="FillWellOnPress" Click="PickWell"/>
                           </DataTemplate>
                         </ItemsControl.ItemTemplate>
@@ -274,7 +302,11 @@
               </WrapPanel>
             </DockPanel>
             <TextBlock x:Name="SelectedName" FontSize="15" FontWeight="SemiBold" Foreground="{DynamicResource TextMain}"
-                       Margin="0,0,0,6" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                       Margin="0,0,0,6" TextWrapping="Wrap"/>
+            <TextBlock x:Name="SharedHint" Visibility="Collapsed" TextWrapping="Wrap" Margin="0,0,0,6"
+                       Foreground="{DynamicResource TrayRightText}" Text="◆ 进样与稀释共用，请核对用途和执行顺序。"/>
+            <TextBlock x:Name="ExecutionSummary" Visibility="Collapsed" TextWrapping="Wrap" Margin="0,0,0,6"
+                       Foreground="{DynamicResource TextMain}" AutomationProperties.LiveSetting="Polite"/>
             <TextBlock x:Name="SelectedLocation" Text="点击瓶位查看详情" Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap"/>
             <ContentControl x:Name="SelectedFacts" Focusable="False" Visibility="Collapsed">
               <ContentControl.Template>
@@ -296,8 +328,9 @@
                                 Padding="5,1" Margin="1,0,0,0" MinHeight="23"
                                 IsEnabled="{Binding CanNavigateReferences, RelativeSource={RelativeSource AncestorType=local:SampleTrayView}}"/>
                         <StackPanel>
-                          <TextBlock Text="{Binding SampleName}" TextTrimming="CharacterEllipsis"/>
-                          <TextBlock Text="{Binding Detail}" Foreground="{DynamicResource Muted}" FontSize="12"/>
+                          <TextBlock Text="{Binding SampleName}" TextWrapping="Wrap"/>
+                          <TextBlock Text="{Binding Detail}" Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap"/>
+                          <TextBlock Text="{Binding StatusText}" FontSize="12" TextWrapping="Wrap"/>
                         </StackPanel>
                       </DockPanel>
                     </Border>

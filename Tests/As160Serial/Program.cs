@@ -27,7 +27,7 @@ var fixtures = new (string Name, Func<Task> Test)[]
     ("采集期间取消，先释放当前请求再发送停止命令", () => OperatorStop(duringAcquisition: true)),
     ("通信中断不会继续派发", LinkFailure),
     ("复位后新的空闲上报清除待恢复，不直接重发动作", ResetRecovery),
-    ("软件退出只取消本机等待，进样和稀释都不发停止命令", ShutdownWithoutStop),
+    ("资源清理阶段只取消本机等待，进样和稀释均不额外发停止命令", ShutdownWithoutStop),
     ("原模拟设备仍可执行", Simulation),
     ("失败的当前行记录为已尝试，续跑只执行下一条", ResumeAfterFailure),
     ("续跑位置随行的插入删除变化，重新载入后重置", ResumeAcrossEdits),
@@ -593,7 +593,7 @@ static async Task DiagnosticWrite()
     serial.Push(Reply(0, 0, 0, [0, 0x1D]));
     var read = await ExpectRequest(serial, 0xBBBB, [0, 0x0A]);
     serial.Push(Reply(read, 0, 0xBBBB, [0x78, 0x56, 0x34, 0x12]));
-    Check(await write == "305419896" && !device.ParameterSavePending, "save or readback");
+    Check(await write == "305419896" && !device.ParameterSavePending && device.PendingParameterReview is null, "save or readback");
     await Throws<ArgumentException>(() => device.WriteParameterAsync(pump, "0", "", CancellationToken.None));
     await Throws<InvalidOperationException>(() => device.WriteParameterAsync(Parameter(0x200F), "1", "", CancellationToken.None));
 
@@ -605,13 +605,37 @@ static async Task DiagnosticWrite()
     var readSn = await ExpectRequest(serial, 0xBBBB, [0, 4]);
     serial.Push(Reply(readSn, 0, 0xBBBB, As160Parameter.EncodeFloats(11)));
     await Throws<InvalidDataException>(() => mismatch);
+    var review = device.PendingParameterReview ?? throw new InvalidOperationException("mismatch was forgotten");
+    Check(review.Parameter == volume && review.Expected == "10" && !device.AcceptReviewedValue(review),
+        "mismatched write was cleared without a fresh read");
+    await Throws<InvalidOperationException>(() => device.DrawAsync("1", CancellationToken.None));
+    await Throws<InvalidOperationException>(() => device.WriteParameterAsync(volume, "10", "", CancellationToken.None));
+    var verify = device.ReadParameterAsync(volume, CancellationToken.None);
+    var verifySn = await ExpectRequest(serial, 0xBBBB, [0, 4]);
+    serial.Push(Reply(verifySn, 0, 0xBBBB, As160Parameter.EncodeFloats(11)));
+    Check(await verify == "11" && device.StartProblem() is not null && !device.AcceptReviewedValue(review) &&
+        device.PendingParameterReview is { Readback: "11" } current && device.AcceptReviewedValue(current) &&
+        device.StartProblem() is null, "mismatch must be explicitly reviewed after reading the current value");
 
     var rejectedSave = device.WriteParameterAsync(volume, "10", "", CancellationToken.None);
     var rejectSn = await ExpectRequest(serial, 4, As160Parameter.EncodeFloats(10));
     serial.Push(Reply(rejectSn, 0, 0, [0, 0xFE]));
     serial.Push(Reply(0, 0, 0, [1, 0x1D]));
     await Throws<InvalidOperationException>(() => rejectedSave);
-    Check(serial.WriteCount == 6, "failed save read back or resent");
+    Check(serial.WriteCount == 7 && device.StartProblem() is not null, "failed save was retried or ignored");
+
+    var replacement = new FakeSerial();
+    await using var reopened = NewDevice(replacement);
+    reopened.CarryOverReview(device);
+    var reconnect = reopened.InitializeAsync(CancellationToken.None);
+    var versionSn = await ExpectRequest(replacement, 0xBBBB, [0x20, 0x0E]);
+    replacement.Push(Reply(versionSn, 0, 0xBBBB, [1, 2, 0]));
+    replacement.Push(Status(As160State.Idle, 0));
+    await reconnect;
+    Check(reopened.PendingParameterReview is { Expected: "10", Readback: null } && reopened.StartProblem() is not null,
+        "reconnecting allowed unresolved settings to be ignored");
+    await Throws<InvalidOperationException>(() => reopened.MoveTrayAsync(true, CancellationToken.None));
+    Check(replacement.WriteCount == 1, "reconnecting unlocked motion before reading the parameter");
 }
 
 static async Task DiagnosticSaveTimeout()
@@ -624,16 +648,24 @@ static async Task DiagnosticSaveTimeout()
     var sn = await ExpectRequest(serial, 4, As160Parameter.EncodeFloats(15));
     serial.Push(Reply(sn, 0, 0, [0, 0xFE]));
     await Throws<TimeoutException>(() => write);
-    Check(device.ParameterSavePending, "unknown save state was discarded");
+    Check(device.ParameterSavePending && device.StartProblem() is not null, "unknown save state was discarded");
+    await Throws<InvalidOperationException>(() => device.InjectUntilValveSwitchedAsync(Request(), CancellationToken.None));
+    await Throws<InvalidOperationException>(() => device.ReadParameterAsync(volume, CancellationToken.None));
     await Throws<InvalidOperationException>(() => device.WriteParameterAsync(volume, "16", "", CancellationToken.None));
     Check(serial.WriteCount == 2, "a second write was sent with outstanding save");
     serial.Push(Reply(0, 0, 0, [0, 0x1D]));
     await Until(() => !device.ParameterSavePending, "delayed save arrived");
+    Check(device.StartProblem() is not null, "delayed save was accepted without verification");
+    var verify = device.ReadParameterAsync(volume, CancellationToken.None);
+    var verifySn = await ExpectRequest(serial, 0xBBBB, [0, 4]);
+    serial.Push(Reply(verifySn, 0, 0xBBBB, As160Parameter.EncodeFloats(15)));
+    Check(await verify == "15" && device.PendingParameterReview is { Readback: "15" } current &&
+        device.AcceptReviewedValue(current), "failed to review a delayed save");
     var next = device.WriteParameterAsync(volume, "16", "", CancellationToken.None);
     var nextSn = await ExpectRequest(serial, 4, As160Parameter.EncodeFloats(16));
     serial.Push(Reply(nextSn, 0, 0, [1, 0xFE]));
     await Throws<InvalidOperationException>(() => next);
-    Check(!device.ParameterSavePending, "definitive rejection prevents unnecessary lockout");
+    Check(!device.ParameterSavePending && device.StartProblem() is null, "definitive rejection prevents unnecessary lockout");
 }
 
 static async Task DiagnosticCalibration()

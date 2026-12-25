@@ -12,6 +12,7 @@ public sealed record DilutionBatchPreview(IReadOnlyList<DilutionRow> Rows, decim
     int StageCount, string? Error)
 {
     public bool CanApply => Error is null && Rows.Count != 0;
+    public IReadOnlyList<string> Notices { get; init; } = [];
 }
 
 public sealed class DilutionBatchBuilder(InstrumentProfile profile)
@@ -31,6 +32,7 @@ public sealed class DilutionBatchBuilder(InstrumentProfile profile)
         if (_planner.CalculateVolumes(factor, "", null, "") is not { } volumes)
             return Error("量化后的体积超出当前仪器配置");
 
+        var notices = new List<string>();
         var occupancy = _bottles.Scan(existing, settings.Protected);
         var reserved = new HashSet<string>(settings.Protected);
         var sourceEnd = request.Descending ? profile.Positions[0] : profile.Positions[^1];
@@ -43,6 +45,12 @@ public sealed class DilutionBatchBuilder(InstrumentProfile profile)
         var targets = Collect(request.FirstTarget, "目标瓶", out issue);
         if (issue is not null)
             return Error(issue);
+        if (settings.Confirmed && settings.AllocateTarget)
+        {
+            var outside = targets.Except(settings.Target.Positions(profile)).ToArray();
+            if (outside.Length > 0)
+                notices.Add($"下列位置在已确认的目标瓶区外，添加前请核对空瓶：{string.Join("、", outside)}");
+        }
 
         var drafts = sources.Select((source, index) => new DilutionRow
         {
@@ -53,7 +61,8 @@ public sealed class DilutionBatchBuilder(InstrumentProfile profile)
             Factor = SequenceInput.Number(factor)
         }).ToArray();
         var combined = existing.Concat(drafts).ToArray();
-        var preview = new DilutionBatchPreview(drafts, volumes.DiluentVolume * request.Count, volumes.Steps.Count, null);
+        var preview = new DilutionBatchPreview(drafts, volumes.DiluentVolume * request.Count, volumes.Steps.Count, null)
+            { Notices = notices };
         if (level == DilutionLevel.Double && request.AutoIntermediate)
         {
             if (!settings.Confirmed || !settings.AllocateIntermediate)
@@ -72,11 +81,17 @@ public sealed class DilutionBatchBuilder(InstrumentProfile profile)
 
         string[] Collect(string first, string fieldName, out string? error)
         {
-            var candidates = From(first);
+            var candidates = From(first).ToArray();
             bool IsTaken(string position) => reserved.Contains(position) || occupancy.IsUsed(position);
-            if (request.SkipOccupied)
-                candidates = candidates.Where(position => !IsTaken(position));
-            var values = candidates.Take(request.Count).ToArray();
+            var values = candidates.Where(pos => !request.SkipOccupied || !IsTaken(pos)).Take(request.Count).ToArray();
+            if (request.SkipOccupied && values.Length > 0)
+            {
+                var skipped = candidates.TakeWhile(pos => pos != values[^1]).Where(IsTaken).ToArray();
+                if (skipped.Length > 0)
+                    notices.Add($"{fieldName}跳过已占用或保留的位置：{string.Join("、", skipped)}");
+            }
+            if (values.Length > 1 && values[0].Split('-')[0] != values[^1].Split('-')[0])
+                notices.Add($"{fieldName}跨盘分配：{values[0]} 至 {values[^1]}");
             var conflict = values.FirstOrDefault(IsTaken);
             error = conflict is not null ? $"{fieldName} {conflict} 已占用" :
                 values.Length < request.Count ? Shortage(fieldName, new(request.Count, values.Length)) : null;
@@ -111,6 +126,8 @@ public static class DilutionPaste
     public static void Apply(DilutionRow row, IReadOnlyList<string> fields, IReadOnlyList<string> values,
         DilutionBottleAllocator bottles)
     {
+        if (IntermediateIssue(row, fields, values, bottles) is { } issue)
+            throw new ArgumentException(issue, nameof(values));
         // Factor can change the availability of the intermediate cell in this same paste.
         for (var index = 0; index < values.Count; index++)
             if (fields[index] == nameof(DilutionRow.Factor))
@@ -130,6 +147,21 @@ public static class DilutionPaste
                     break;
             }
         }
+    }
+
+    internal static string? IntermediateIssue(DilutionRow row, IReadOnlyList<string> fields, IReadOnlyList<string> values,
+        DilutionBottleAllocator bottles)
+    {
+        var factor = row.Factor;
+        var middle = "";
+        for (var i = 0; i < values.Count; i++)
+        {
+            if (fields[i] == nameof(DilutionRow.Factor)) factor = values[i];
+            if (fields[i] == nameof(DilutionRow.Intermediate)) middle = values[i].Trim();
+        }
+        return middle.Length != 0 && bottles.GetLevel(factor, out _) != DilutionLevel.Double
+            ? $"「{middle}」对应中间瓶位，仅二级稀释可填写。请核对列顺序，一级稀释请留空中间瓶位。"
+            : null;
     }
 
     private static bool? ParseEnabled(string value) => value.Trim().ToLowerInvariant() switch

@@ -1,7 +1,6 @@
 using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
@@ -28,7 +27,13 @@ public sealed record TrayReference(string Position, TrayRole Role, SequenceRow R
         $"{RoleText(Role)} · 第 {Row.Number} 行 · {(Row.Enabled ? "已勾选" : "未勾选")}";
 
     public string Detail => Row is InjectionRow injection
-        ? $"第 {Row.Number} 行 · {injection.Volume} µL" : $"{RoleText(Role)} · 第 {Row.Number} 行";
+        ? $"进样 · 第 {Row.Number} 行 · {WithUnit(injection.Volume, "µL")}" : $"稀释 · 第 {Row.Number} 行 · {RoleText(Role)}";
+
+    internal static string WithUnit(string? value, string unit) =>
+        string.IsNullOrWhiteSpace(value) ? "—" : $"{value.Trim()} {unit}";
+
+    public string StatusText => !Row.Enabled ? "未勾选" : Row is DilutionRow dilution
+        ? $"配置 {dilution.Configuration.Status} · 执行 {dilution.Status}" : Row.Status;
 
     internal static string RoleText(TrayRole role) => role switch
     {
@@ -46,6 +51,7 @@ public partial class SampleTrayView : UserControl
     private SequenceRow? _currentRow;
     private InstrumentProfile? _layoutProfile;
     private IReadOnlyDictionary<string, Well> _wells = new Dictionary<string, Well>();
+    private TrayReference[] _overviewReferences = [];
 
     public TrayViewMode Mode { get; set; }
     public bool CanNavigateReferences { get; set; }
@@ -75,10 +81,17 @@ public partial class SampleTrayView : UserControl
     public void UpdateExecutionAt(string position)
     {
         if (_wells.TryGetValue(position, out var well))
+        {
             well.UpdateExecution();
+            if (well == _selected)
+                Select(well);
+            if (Mode == TrayViewMode.Overview)
+                UpdateChecklistAvailability();
+        }
     }
 
-    public void SetLayout(InstrumentProfile profile, IEnumerable<TrayReference> references, string? selectedPosition)
+    public void SetLayout(InstrumentProfile profile, IEnumerable<TrayReference> references, string? selectedPosition,
+        IEnumerable<TrayReference>? otherSequence = null)
     {
         if (!ReferenceEquals(_layoutProfile, profile))
         {
@@ -94,12 +107,13 @@ public partial class SampleTrayView : UserControl
             LayoutCaption.Text = overview ? $"样品盘 · {profile.Positions.Count} 位" : "样品盘映射";
             MapHeader.Visibility = ShowHeading ? Visibility.Visible : Visibility.Collapsed;
             OverviewButton.Visibility = ShowOverviewButton ? Visibility.Visible : Visibility.Collapsed;
+            OverviewTools.Visibility = overview && ShowHeading ? Visibility.Visible : Visibility.Collapsed;
             if (overview)
             {
                 RacksColumn.Width = new(4, GridUnitType.Star);
                 DetailsGutter.Width = new(11);
                 DetailsColumn.Width = new(1, GridUnitType.Star);
-                DetailsColumn.MinWidth = 170;
+                DetailsColumn.MinWidth = 208;
                 DetailsPanel.Margin = new(0);
                 Grid.SetRow(DetailsPanel, 0);
                 Grid.SetColumn(DetailsPanel, 2);
@@ -107,11 +121,23 @@ public partial class SampleTrayView : UserControl
             ReflowTray(this, null);
         }
 
+        if (Mode == TrayViewMode.Overview)
+            references = _overviewReferences = references.ToArray();
         var referencesByPosition = references
             .Select(reference => (Position: profile.ResolvePosition(reference.Position), Reference: reference))
             .ToLookup(item => item.Position, item => item.Reference);
+        var otherPositions = otherSequence?.Where(r => r.Row.Enabled)
+            .Select(r => profile.ResolvePosition(r.Position)).OfType<string>().ToHashSet();
         foreach (var well in _wells.Values)
-            well.SetReferences(referencesByPosition[well.Position].ToArray(), Mode == TrayViewMode.Overview);
+            well.SetReferences(referencesByPosition[well.Position].ToArray(), Mode == TrayViewMode.Overview,
+                otherPositions?.Contains(well.Position) == true);
+        if (Mode == TrayViewMode.Overview)
+        {
+            var shared = _wells.Values.Count(w => w.IsShared);
+            NextShared.Visibility = shared > 0 ? Visibility.Visible : Visibility.Collapsed;
+            NextShared.Content = $"◆ 共用瓶位 {shared}";
+            UpdateChecklistAvailability();
+        }
         var activePosition = profile.ResolvePosition(selectedPosition ?? "");
         Select(activePosition is null ? null : _wells.GetValueOrDefault(activePosition));
     }
@@ -121,11 +147,10 @@ public partial class SampleTrayView : UserControl
         if (_layoutProfile is null || ActualWidth <= 0 || ActualHeight <= 0)
             return;
 
-        var headerHeight = ShowHeading ? 38 : 0;
-        var availableHeight = Math.Max(0, ActualHeight - headerHeight - LegendBand.ActualHeight);
+        var availableHeight = TrayScroll.ActualHeight;
         if (Mode == TrayViewMode.Overview)
         {
-            TrayCards.Height = Math.Max(205, availableHeight);
+            TrayCards.Height = Math.Max(305, availableHeight);
             return;
         }
 
@@ -135,6 +160,61 @@ public partial class SampleTrayView : UserControl
     }
 
     private void OpenOverview(object sender, RoutedEventArgs e) => OverviewRequested?.Invoke(this, EventArgs.Empty);
+
+    private void SearchKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter) return;
+        e.Handled = true;
+        SearchPosition(sender, e);
+    }
+
+    private void SearchPosition(object sender, RoutedEventArgs e)
+    {
+        var query = PositionSearch.Text.Trim();
+        if (query.Length > 1 && char.IsLetter(query[0]) && char.IsDigit(query[1]))
+            query = query.Insert(1, "-");
+        if (_layoutProfile?.ResolvePosition(query) is not { } position)
+        {
+            SearchMessage.Text = "未找到瓶位，请输入有效瓶号，例如 L-1 或 R-1。";
+            SearchMessage.Visibility = Visibility.Visible;
+            PositionSearch.Focus();
+            PositionSearch.SelectAll();
+            return;
+        }
+        Reveal(_wells[position]);
+    }
+
+    private void ShowNextShared(object sender, RoutedEventArgs e)
+    {
+        if (_layoutProfile is null) return;
+        var shared = _layoutProfile.Positions.Select(p => _wells[p]).Where(w => w.IsShared).ToArray();
+        if (shared.Length == 0) return;
+        var previous = Array.FindIndex(shared, w => w == _selected);
+        Reveal(shared[(previous + 1) % shared.Length]);
+    }
+
+    private void Reveal(Well well)
+    {
+        Select(well);
+        PositionSearch.Text = well.Position;
+        PositionSearch.SelectAll();
+        FindWellButton(TrayCards, well)?.BringIntoView();
+    }
+
+    private void UpdateChecklistAvailability()
+    {
+        var running = _wells.Values.Any(w => w.ExecutionTone == StatusTone.Running);
+        var any = _overviewReferences.Any(r => r.Row.Enabled);
+        ChecklistButton.IsEnabled = any && !running;
+        ChecklistButton.ToolTip = running ? "请在序列停止后核对装瓶清单" :
+            any ? "按左右盘的物理顺序预览和打印已勾选任务" : "请先勾选进样或稀释任务";
+    }
+
+    private void OpenChecklist(object sender, RoutedEventArgs e)
+    {
+        if (Window.GetWindow(this) is { } owner && _layoutProfile is not null && ChecklistButton.IsEnabled)
+            TrayChecklist.Show(owner, _layoutProfile, _overviewReferences);
+    }
 
     public void FocusRow(SequenceRow? row, IEnumerable<string> positions, string? preferredPosition)
     {
@@ -186,12 +266,15 @@ public partial class SampleTrayView : UserControl
         }
         else
         {
-            yield return Entry("已配置", "TraySample", "TraySampleLine");
-            yield return Entry("当前执行样品", "TrayRunning", "TrayRunningLine");
-            yield return Entry("已完成", "TrayComplete", "TrayCompleteLine");
-            yield return Entry("异常", "TrayError", "TrayErrorLine");
+            yield return Entry(Mode == TrayViewMode.Overview ? "已引用" : "待进样", "TraySample", "TraySampleLine");
         }
-        yield return new("当前选中", Brushes.Transparent, (Brush)FindResource("TraySelected"), 2.3);
+        yield return Entry("部分完成", "TrayRightText", "TrayRightText");
+        yield return Entry("执行中", "TrayRunning", "TrayRunningLine");
+        yield return Entry("已完成", "TrayComplete", "TrayCompleteLine");
+        yield return Entry("已停止", "StateStoppedFill", "StateStoppedText");
+        yield return Entry("未勾选", "StateSkippedFill", "ScrollThumb");
+        yield return Entry("异常", "TrayError", "TrayErrorLine");
+        yield return new("选中", Brushes.Transparent, (Brush)FindResource("TraySelected"), 2.3);
     }
 
     private static TrayLayout CreateLayout(Tray tray)
@@ -264,18 +347,24 @@ public partial class SampleTrayView : UserControl
         var row = active?.Row;
         SelectedLabel.Text = well?.Position ?? "";
         SelectedLabel.Visibility = well is null ? Visibility.Collapsed : Visibility.Visible;
-        SelectedName.Text = SampleNameFor(well);
+        SelectedName.Text = active?.Row is DilutionRow
+            ? $"{active.SampleName} · {TrayReference.RoleText(active.Role)}" : SampleNameFor(well);
         SelectedName.Visibility = references.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         SelectedLocation.Text = well is null ? "点击瓶位查看详情" : references.Count == 0
             ? $"{well.Location} · 当前序列未引用该瓶位" : $"{well.TrayName} · {well.Location}";
         SelectedLocation.Visibility = row is null ? Visibility.Visible : Visibility.Collapsed;
 
-        SelectedStatus.Content = null;
-        SelectedStatus.Visibility = row is null ? Visibility.Collapsed : Visibility.Visible;
+        SearchMessage.Visibility = Visibility.Collapsed;
+        if (Mode == TrayViewMode.Overview && selectionChanged)
+            PositionSearch.Text = well?.Position ?? "";
+        SelectedStatus.Content = row is null ? null : row.Enabled ? row.Status : "未勾选";
+        // 关联多行时，单行的“已完成”不能代表整瓶。
+        SelectedStatus.Visibility = references.Count == 1 ? Visibility.Visible : Visibility.Collapsed;
+        ExecutionSummary.Text = well?.Summary ?? "";
+        ExecutionSummary.Visibility = ExecutionSummary.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        SharedHint.Visibility = well?.IsShared == true ? Visibility.Visible : Visibility.Collapsed;
         if (row is not null && well is not null)
         {
-            SelectedStatus.SetBinding(ContentControl.ContentProperty,
-                new Binding(row is DilutionRow ? "Configuration.Status" : nameof(SequenceRow.Status)) { Source = row });
             SelectedFacts.ContentTemplate = (DataTemplate)FindResource(row is InjectionRow ? "InjectionFacts" : "DilutionFacts");
             SelectedFacts.Content = new TrayFacts(row, well.TrayName, well.Location);
         }
@@ -288,7 +377,7 @@ public partial class SampleTrayView : UserControl
         SingleReference.DataContext = single ? references[0] : null;
         ReferenceArea.Visibility = references.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
         ReferenceLabel.Text = $"关联序列（{references.Count}）";
-        ReferenceList.ItemsSource = references.Count > 1 ? references : null;
+        ReferenceList.ItemsSource = references.Count > 1 ? references.ToArray() : null;
         if (selectionChanged)
             SelectionChanged?.Invoke(this, EventArgs.Empty);
     }
@@ -318,7 +407,14 @@ public partial class SampleTrayView : UserControl
 
     private sealed record LegendEntry(string Label, Brush Swatch, Brush Outline, double Thickness = 1);
 
-    private sealed record TrayFacts(SequenceRow Row, string TrayName, string Location);
+    private sealed record TrayFacts(SequenceRow Row, string TrayName, string Location)
+    {
+        public string Volume => TrayReference.WithUnit((Row as InjectionRow)?.Volume, "µL");
+        public string AcquisitionTime => TrayReference.WithUnit((Row as InjectionRow)?.AcquisitionTime, "min");
+        public string Intermediate => Row is DilutionRow { Configuration.CanEditIntermediate: true } dilution
+            ? string.IsNullOrWhiteSpace(dilution.Intermediate) ? "待分配" : dilution.Intermediate
+            : "—";
+    }
 
     private sealed class Well(string position, int number, int row, int column, string trayLabel) : INotifyPropertyChanged
     {
@@ -336,7 +432,14 @@ public partial class SampleTrayView : UserControl
         public bool IsCandidate { get; private set; }
         public bool IsBlocked => BlockReason is not null;
         public StatusTone ExecutionTone { get; private set; }
-        public string Description => BlockReason is null ? $"{Position} · {Location}" : $"{Position} · {BlockReason}";
+        public bool IsShared { get; private set; }
+        public bool IsPartial { get; private set; }
+        public string Summary { get; private set; } = "";
+        public string Description => string.Join("\n", new[]
+        {
+            $"{Position} · {Location}", BlockReason, IsShared ? "进样和稀释共用，请核对用途" : null,
+            Summary, References.Count == 1 ? $"{References[0].SampleName} · {References[0].StatusText}" : null
+        }.Where(s => !string.IsNullOrEmpty(s)));
         public bool IsReferenced => References.Count != 0;
         public bool IsOnCurrentRow
         {
@@ -373,9 +476,13 @@ public partial class SampleTrayView : UserControl
                 PropertyChanged?.Invoke(this, new(property));
         }
 
-        public void SetReferences(IReadOnlyList<TrayReference> references, bool overview)
+        public void SetReferences(IReadOnlyList<TrayReference> references, bool overview, bool usedElsewhere)
         {
             References = references;
+            var enabled = references.Where(r => r.Row.Enabled).ToArray();
+            IsShared = usedElsewhere && enabled.Length != 0 ||
+                enabled.Any(r => r.Row is InjectionRow) && enabled.Any(r => r.Row is DilutionRow);
+            PropertyChanged?.Invoke(this, new(nameof(IsShared)));
             UpdateExecution();
             var role = GetVisualRole(references, overview);
             if (VisualRole == role) return;
@@ -385,23 +492,12 @@ public partial class SampleTrayView : UserControl
 
         public void UpdateExecution()
         {
-            var statuses = References.Select(reference => reference.Row).OfType<InjectionRow>();
-            var tone = StatusTone.Idle;
-            foreach (var row in statuses)
-            {
-                if (row.Status is "等待切阀" or "采集中")
-                {
-                    tone = StatusTone.Running;
-                    break;
-                }
-                if (row.Status is not ("待处理" or "待进样" or "已停止" or "未勾选" or "已完成" or ""))
-                    tone = StatusTone.Error;
-                else if (row.Status == "已完成" && tone == StatusTone.Idle)
-                    tone = StatusTone.Complete;
-            }
-            if (ExecutionTone == tone)
-                return;
-            ExecutionTone = tone;
+            var progress = TrayProgress.From(References);
+            ExecutionTone = progress.Tone;
+            IsPartial = progress.IsPartial;
+            Summary = progress.Summary;
+            PropertyChanged?.Invoke(this, new(nameof(Description)));
+            PropertyChanged?.Invoke(this, new(nameof(IsPartial)));
             PropertyChanged?.Invoke(this, new(nameof(ExecutionTone)));
         }
 

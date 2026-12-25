@@ -80,6 +80,8 @@ public partial class MainWindow
                 notices.Count > 1 ? "IconWarning" : "IconQuestion", actions.ToArray());
             if (choice == ConfirmationResult.Cancel)
                 return;
+            if (!await StopBeforeExitAsync())
+                return;
             if (choice == ConfirmationResult.Save &&
                 (!TryCommitExitEdits() ||
                  (_injectionDirty && !SaveSequence(true, false)) ||
@@ -105,16 +107,10 @@ public partial class MainWindow
     private List<string> ExitNotices()
     {
         var notices = new List<string>();
-        if (_as160Device is { } device && (_running is not null || _recoveringAs160 ||
-                device.NeedsRecovery || device.ConnectionError is not null ||
-                device.FreshStatus is not { State: As160State.Idle }))
-        {
-            notices.Add("仪器可能仍在执行动作。退出会断开串口，请在仪器端查看实际状态。");
-        }
+        if (_as160Device is { } device && (_running is not null || _recoveringAs160 || device.NeedsRecovery))
+            notices.Add("确认退出后将先请求停止，并等待仪器恢复空闲。取消后续保存不会恢复运行。");
         else if (_running is not null)
-        {
-            notices.Add(UsesSimulation ? "当前模拟运行将在退出时结束。" : "退出会停止上位机的序列调度。");
-        }
+            notices.Add("当前模拟运行将在退出时结束。");
 
         var injections = Injections.Count(row => row.Enabled && row.Status != "已完成");
         var dilutions = Dilutions.Count(row => row.Enabled && row.Status != "已完成");
@@ -124,6 +120,57 @@ public partial class MainWindow
         if (unfinished.Count > 0)
             notices.Add($"未完成的任务：{string.Join("、", unfinished)}。");
         return notices;
+    }
+
+    private async Task<bool> StopBeforeExitAsync()
+    {
+        // Runners send the stop command on normal cancellation. Keep the
+        // shutdown token and serial connection alive until that work finishes.
+        var device = _as160Device;
+        var stopping = _running is not null || _recoveringAs160;
+        if (stopping || device is { NeedsRecovery: true, ConnectionError: null })
+        {
+            IsEnabled = false;
+            try
+            {
+                StatusLine.Text = device is null ? "正在停止模拟运行…" : "正在停止并等待设备恢复空闲，暂不关闭串口。";
+                if (stopping)
+                {
+                    StopActiveSequence();
+                    await Task.WhenAll(_sequenceRunTask ?? Task.CompletedTask, _deviceRecoveryTask ?? Task.CompletedTask);
+                }
+                else if (device is not null)
+                {
+                    await device.StopAsync(_shutdown.Token);
+                    StatusLine.Text = "设备已恢复空闲。";
+                }
+            }
+            catch (Exception error) when (error is System.IO.IOException or InvalidOperationException or TimeoutException)
+            {
+                StatusLine.Text = $"设备停止未确认。{error.Message}";
+            }
+            finally
+            {
+                IsEnabled = true;
+                UpdateDeviceControls();
+            }
+        }
+
+        if (device is null)
+            return true;
+
+        var risks = new List<string>();
+        if (device.ConnectionError is not null || device.NeedsRecovery || device.FreshStatus is not { State: As160State.Idle })
+            risks.Add("未确认仪器已空闲。强制退出将断开串口，仪器可能继续动作。请先在仪器端核对状态。");
+        if (device.PendingParameterReview is { } review)
+        {
+            var issue = device.ParameterSavePending ? "保存结果未确认" : "读回值尚未核对";
+            risks.Add($"「{review.Parameter.Label}」{issue}。退出后将丢失本次核对提示，下次运行前请重新读取设备参数。");
+        }
+        return risks.Count == 0 || ConfirmationDialog.Show(this, "设备状态未确认", string.Join("\n\n", risks),
+            "IconExit", "IconWarning",
+            new(ConfirmationResult.Cancel, "返回核对", WorkbenchDialogTone.Normal),
+            new(ConfirmationResult.Confirm, "仍然退出", WorkbenchDialogTone.Danger)) == ConfirmationResult.Confirm;
     }
 
     private async Task CloseLocalResourcesAsync()

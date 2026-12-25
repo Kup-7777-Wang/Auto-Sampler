@@ -41,11 +41,41 @@ public partial class As160DiagnosticsView : UserControl
         _dialog.Resources["DisabledText"] = new SolidColorBrush(Color.FromRgb(93, 112, 131));
         _stop = _dialog.AddAction("停止并恢复", WorkbenchDialogTone.Danger);
         _stop.Click += RequestStop;
+        _dialog.Closing += DialogClosing;
         CommandStatus.Visibility = Visibility.Visible;
         if (ConnectedDevice is null)
             CommandStatus.Text = "连接设备后可读取、写入参数或执行手动命令。";
         BuildParameterTree();
         ToolsTabs.Loaded += (_, _) => UpdateControls();
+    }
+
+    private void DialogClosing(object? sender, System.ComponentModel.CancelEventArgs e)
+    {
+        if (_stopRequested || _busy)
+        {
+            e.Cancel = true;
+            if (_stopRequested || !_runningMotion || ConnectedDevice is not { NeedsRecovery: true })
+            {
+                CommandStatus.Text = _stopRequested ? "正在等待设备停止并恢复空闲，请稍候。" : "命令尚未结束，请等待设备应答。";
+                return;
+            }
+
+            var choice = ConfirmationDialog.Show(_dialog, "设备动作尚未结束",
+                "关闭窗口无法停止设备。可继续监视，或请求停止并在此等待仪器空闲。",
+                "IconSliders", "IconWarning",
+                new(ConfirmationResult.Cancel, "继续监视", WorkbenchDialogTone.Normal),
+                new(ConfirmationResult.Confirm, "停止并等待空闲", WorkbenchDialogTone.Danger));
+            if (choice == ConfirmationResult.Confirm)
+                RequestStop(_stop, new RoutedEventArgs());
+            return;
+        }
+
+        if (_device is { NeedsRecovery: true })
+            e.Cancel = ConfirmationDialog.Show(_dialog, "尚未确认设备空闲",
+                "设备可能仍在动作。返回主窗口不会停止设备，请核对仪器状态并执行「停止并恢复」。",
+                "IconSliders", "IconWarning",
+                new(ConfirmationResult.Cancel, "继续监视", WorkbenchDialogTone.Normal),
+                new(ConfirmationResult.Confirm, "返回主窗口", WorkbenchDialogTone.Danger)) != ConfirmationResult.Confirm;
     }
 
     internal static async Task ShowAsync(Window owner, As160Device? device, Size workArea)
@@ -97,7 +127,8 @@ public partial class As160DiagnosticsView : UserControl
             {
                 var item = new TreeViewItem { Header = parameter.Label, Tag = parameter };
                 group.Items.Add(item);
-                first ??= item;
+                if (first is null || parameter == _device?.PendingParameterReview?.Parameter)
+                    first = item;
             }
         }
 
@@ -123,6 +154,7 @@ public partial class As160DiagnosticsView : UserControl
         WriteValueLabel.Text = parameter?.Kind == As160ParameterKind.PositiveVolume ? "写入值 (µL)" : "写入值";
         WriteInputs.Visibility = parameter is { Writable: true } ? Visibility.Visible : Visibility.Collapsed;
         SecondValue.Visibility = parameter is { IsCalibration: true } ? Visibility.Visible : Visibility.Collapsed;
+        CalibrationNote.Visibility = SecondValue.Visibility;
         UpdateControls();
     }
 
@@ -152,6 +184,20 @@ public partial class As160DiagnosticsView : UserControl
         {
             var value = await device.ReadParameterAsync(parameter, token);
             ShowParameterValue(parameter, value);
+            if (device.PendingParameterReview is { } review && parameter == review.Parameter)
+            {
+                if (device.NeedsRecovery || device.FreshStatus is not { State: As160State.Idle })
+                    return "请在设备恢复空闲后再读取并核对。";
+                var comparison = review.Expected == value ? "与拟写入值一致。" : "与拟写入值不同，请核对是否可按当前值使用。";
+                if (ConfirmationDialog.Show(_dialog, "复核设备当前值",
+                    $"「{parameter.Label}」\n拟写入值  {WithUnit(parameter, review.Expected)}\n当前读回  {WithUnit(parameter, value)}\n\n{comparison}\n本次核对不改写设备，也不确认断电后保存结果。",
+                    "IconSliders", "IconWarning",
+                    new(ConfirmationResult.Cancel, "暂不确认", WorkbenchDialogTone.Normal),
+                    new(ConfirmationResult.Confirm, "确认使用读回值", WorkbenchDialogTone.Primary)) == ConfirmationResult.Confirm &&
+                    device.AcceptReviewedValue(review))
+                    return "已核对设备当前值。";
+                return "参数尚未确认，请核对设备后重新读取。";
+            }
             return "读取完成。";
         }));
     }
@@ -174,21 +220,28 @@ public partial class As160DiagnosticsView : UserControl
             return;
         }
 
-        var movement = parameter.IsCalibration ? "，仪器将执行校准移动" : "";
-        if (!Confirm("写入参数", $"将「{parameter.Label}」写为 {expected}{movement}。确定继续？"))
-            return;
-
-        ReadValue.Text = "—";
-        await (_operation = ExecuteAsync("写入并核对", async token =>
+        await (_operation = ExecuteAsync("读取写入前的参数", async token =>
         {
+            var original = await device.ReadParameterAsync(parameter, token);
+            ShowParameterValue(parameter, original);
+            var movement = parameter.IsCalibration ? "\n\n仪器将执行校准移动，请确认盘面和进样针周围安全。" : "";
+            if (!Confirm("写入参数", $"「{parameter.Label}」\n当前值  {WithUnit(parameter, original)}\n写入值  {WithUnit(parameter, expected)}{movement}\n\n确定写入并核对读回值？"))
+                return "已取消写入。";
+
+            CommandStatus.Text = "正在写入并核对读回值…";
+            ReadValue.Text = "—";
+            _runningMotion = parameter.IsCalibration;
             var actual = await device.WriteParameterAsync(parameter, first, second, token);
             ShowParameterValue(parameter, actual);
-            return "参数已保存，读回值一致。";
-        }, parameter.IsCalibration));
+            return $"已保存，读回值 {WithUnit(parameter, actual)} 与写入值一致。";
+        }));
     }
 
+    private static string WithUnit(As160Parameter parameter, string value) =>
+        parameter.Kind == As160ParameterKind.PositiveVolume ? $"{value} µL" : value;
+
     private void ShowParameterValue(As160Parameter parameter, string value) =>
-        ReadValue.Text = parameter.Kind == As160ParameterKind.PositiveVolume ? $"{value} µL" : value;
+        ReadValue.Text = WithUnit(parameter, value);
 
     private void WashCountKeyDown(object sender, KeyEventArgs e)
     {
@@ -221,17 +274,39 @@ public partial class As160DiagnosticsView : UserControl
             _busy || _stopRequested)
             return;
 
-        if (command == "Clean" && !TryReadWashCount(WashCount.Text, out _))
+        var washCount = WashCount.Text;
+        var washVolume = WashVolume.Text;
+        var drawVolume = DrawVolume.Text;
+        var externalTrigger = TriggerMode.SelectedIndex == 1;
+        var target = $"执行「{label}」";
+        if (command == "Clean")
         {
-            CommandStatus.Text = "清洗次数须为大于 0 的整数。";
-            WashCount.Focus();
-            return;
+            if (!TryReadWashCount(washCount, out var count) || new BigInteger((float)count) != count)
+            {
+                CommandStatus.Text = "清洗次数须为设备可准确表示的正整数。";
+                WashCount.Focus();
+                return;
+            }
+            if (!TryVolume(WashVolume, "单次体积", out var volume))
+                return;
+            var single = volume.ToString("R", CultureInfo.InvariantCulture);
+            var total = ((double)count * double.Parse(single, CultureInfo.InvariantCulture)).ToString("G15", CultureInfo.InvariantCulture);
+            target = $"清洗 {count} 次 × {single} µL，合计 {total} µL";
         }
-
-        if (command == "Trigger" && TriggerMode.SelectedIndex < 0)
+        else if (command == "Draw")
         {
-            CommandStatus.Text = "请选择触发模式。";
-            return;
+            if (!TryVolume(DrawVolume, "吸液量", out var volume))
+                return;
+            target = $"吸液 {volume.ToString("R", CultureInfo.InvariantCulture)} µL";
+        }
+        else if (command == "Trigger")
+        {
+            if (TriggerMode.SelectedItem is not ComboBoxItem selected)
+            {
+                CommandStatus.Text = "请选择触发模式。";
+                return;
+            }
+            target = $"将触发模式设为「{selected.Content}」";
         }
 
         Func<CancellationToken, Task> send = command switch
@@ -239,14 +314,12 @@ public partial class As160DiagnosticsView : UserControl
             "Load" => token => device.MoveTrayAsync(false, token),
             "Eject" => token => device.MoveTrayAsync(true, token),
             "SelfTest" => device.SelfTestAsync,
-            "Clean" => token => device.CleanAsync(WashCount.Text, WashVolume.Text, channelB: false, token),
-            "Draw" => token => device.DrawAsync(DrawVolume.Text, token),
-            "Trigger" => token => device.SetTriggerModeAsync(TriggerMode.SelectedIndex == 1, token),
+            "Clean" => token => device.CleanAsync(washCount, washVolume, channelB: false, token),
+            "Draw" => token => device.DrawAsync(drawVolume, token),
+            "Trigger" => token => device.SetTriggerModeAsync(externalTrigger, token),
             _ => throw new ArgumentOutOfRangeException(nameof(command))
         };
 
-        var target = command == "Trigger" && TriggerMode.SelectedItem is ComboBoxItem selected
-            ? $"将触发模式设为「{selected.Content}」" : $"执行「{label}」";
         if (!Confirm("设备操作", $"确定{target}？"))
             return;
 
@@ -255,6 +328,23 @@ public partial class As160DiagnosticsView : UserControl
             await send(token);
             return command == "Trigger" ? "设备已应答触发模式设置。" : $"{label}完成，设备已空闲。";
         }, command != "Trigger"));
+    }
+
+    private bool TryVolume(TextBox input, string label, out float volume)
+    {
+        try
+        {
+            volume = As160Parameter.ParseFloat(input.Text, label, positive: true);
+            return true;
+        }
+        catch (ArgumentException error)
+        {
+            CommandStatus.Text = error.Message;
+            input.Focus();
+            input.SelectAll();
+            volume = 0;
+            return false;
+        }
     }
 
     private bool Confirm(string title, string message) =>
@@ -267,6 +357,8 @@ public partial class As160DiagnosticsView : UserControl
         if (ConnectedDevice is not { NeedsRecovery: true } device || _stopRequested || _busy && !_runningMotion)
             return;
         _stopRequested = true;
+        CommandStatus.Text = "已请求停止，正在等待设备恢复空闲…";
+        UpdateControls();
         var previous = _operation;
         _commandCancellation?.Cancel();
         await (_operation = StopAfterAsync(device, previous));
@@ -283,7 +375,8 @@ public partial class As160DiagnosticsView : UserControl
                 await ExecuteAsync("停止并恢复", async token =>
                 {
                     await device.StopAsync(token);
-                    return "设备已恢复空闲。";
+                    return device.ConnectionError is null && device.FreshStatus is { State: As160State.Idle }
+                        ? "设备已恢复空闲。" : "设备状态未知，请检查仪器。";
                 });
             }
         }
@@ -308,7 +401,7 @@ public partial class As160DiagnosticsView : UserControl
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
-            CommandStatus.Text = "已停止等待设备结果。";
+            CommandStatus.Text = _stopRequested ? "正在等待仪器停止并恢复空闲…" : "已停止等待设备结果。";
         }
         catch (Exception error) when (error is IOException or InvalidDataException or TimeoutException
             or ArgumentException or InvalidOperationException)
@@ -329,11 +422,17 @@ public partial class As160DiagnosticsView : UserControl
         var ready = device is not null && device.StartProblem() is null;
         var available = !_busy && !_stopRequested;
         var savePending = device is { ParameterSavePending: true };
+        var review = device?.PendingParameterReview;
         var recoveryNeeded = device is { NeedsRecovery: true };
-        var state = device is null ? "连接中断" : _busy ? "命令执行中" :
-            recoveryNeeded ? "设备待恢复" : ready ? "设备空闲" : "等待设备空闲";
-        var status = _device is null ? "设备未连接" :
-            $"{_device.Port}  ·  {state}" + (savePending ? "  ·  等待参数保存结果" : "");
+        var state = device is null ? "连接中断" : _stopRequested ? "停止确认中" : _busy ? "命令执行中" :
+            recoveryNeeded ? "设备待恢复" : savePending ? "参数保存未确认" :
+            review is not null ? "参数待复核" : ready ? "设备空闲" : "等待设备空闲";
+        var status = _device is null ? "设备未连接" : $"{_device.Port}  ·  {state}";
+        ReviewNotice.Visibility = available && review is not null ? Visibility.Visible : Visibility.Collapsed;
+        if (available && review is not null)
+            ReviewNotice.Text = savePending
+                ? $"「{review.Parameter.Label}」保存结果未确认，暂停操作。请等待应答，长时间无应答时重新连接并核对参数。"
+                : $"请选中「{review.Parameter.Label}」并点击「读取」，核对当前值后方可继续操作。";
         if (ToolsTabs.IsLoaded && ToolsTabs.Template.FindName("DeviceState", ToolsTabs) is TextBlock deviceState &&
             deviceState.Text != status)
         {
@@ -353,7 +452,7 @@ public partial class As160DiagnosticsView : UserControl
         InstrumentVersionValue.Text = device?.InstrumentVersion ?? "—";
         TriggerVersionValue.Text = device?.TriggerBoardVersion ?? "—";
         ParameterTree.IsEnabled = available;
-        var canRead = available && device is not null;
+        var canRead = available && device is not null && !recoveryNeeded && !savePending;
         ReadInstrumentVersionButton.IsEnabled = ReadTriggerVersionButton.IsEnabled = canRead;
         ReadButton.IsEnabled = canRead && SelectedParameter is not null;
         WriteInputs.IsEnabled = available && ready && !savePending;

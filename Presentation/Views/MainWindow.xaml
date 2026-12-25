@@ -40,6 +40,9 @@
         <CheckBox.Style>
           <Style TargetType="CheckBox" BasedOn="{StaticResource {x:Type CheckBox}}">
             <Style.Triggers>
+              <DataTrigger Binding="{Binding IsLocked}" Value="True">
+                <Setter Property="IsEnabled" Value="False"/>
+              </DataTrigger>
               <DataTrigger Binding="{Binding IsReadOnly, RelativeSource={RelativeSource AncestorType=DataGrid}}" Value="True">
                 <Setter Property="IsEnabled" Value="False"/>
               </DataTrigger>
@@ -60,7 +63,7 @@
     </Style>
     <DataTemplate x:Key="EnabledHeader">
       <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-        <CheckBox Style="{StaticResource HeaderCheckBox}" Click="ToggleSequenceChecks" ToolTip="全选或取消全选"
+        <CheckBox Style="{StaticResource HeaderCheckBox}" Click="ToggleSequenceChecks" ToolTip="全选或取消全选可编辑行，已锁定行不变"
                   CommandParameter="{Binding RelativeSource={RelativeSource AncestorType=DataGrid}}"
                   AutomationProperties.Name="全选序列" VerticalAlignment="Center"/>
         <TextBlock Text="勾选" Margin="4,0,0,0" VerticalAlignment="Center"/>
@@ -104,10 +107,11 @@
     <Grid.RowDefinitions>
       <RowDefinition Height="54"/>
       <RowDefinition Height="*"/>
-      <RowDefinition Height="32"/>
+      <RowDefinition Height="Auto"/>
     </Grid.RowDefinitions>
 
-    <Border Grid.Row="0" Background="{DynamicResource Navy}" Padding="18,0,0,0">
+    <Border Grid.Row="0" Background="{DynamicResource CaptionFill}" Padding="18,0,0,0"
+            BorderBrush="{DynamicResource FrameLine}" BorderThickness="0,0,0,1">
       <Grid>
         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
@@ -115,7 +119,7 @@
             <Path Style="{StaticResource VectorStroke}" Data="{StaticResource IconPeak}" Stroke="{DynamicResource Accent}"
                   StrokeThickness="2" VerticalAlignment="Center"/>
           </Grid>
-          <TextBlock Text="离子色谱进样工作台" Foreground="White" FontSize="19" FontWeight="SemiBold" VerticalAlignment="Center"/>
+          <TextBlock Text="离子色谱进样工作台" Foreground="{DynamicResource CaptionTitle}" FontSize="19" FontWeight="SemiBold" VerticalAlignment="Center"/>
           <TextBlock Text="AS160" FontFamily="Segoe UI" FontSize="13" Foreground="{DynamicResource OnNavy}"
                      VerticalAlignment="Center" Margin="12,0,0,0"/>
         </StackPanel>
@@ -147,7 +151,7 @@
                   <Setter Property="Fill" Value="{DynamicResource ScrollThumb}"/>
                   <Style.Triggers>
                     <DataTrigger Binding="{Binding DeviceReady}" Value="True">
-                      <Setter Property="Fill" Value="{DynamicResource Accent}"/>
+                      <Setter Property="Fill" Value="{DynamicResource DeviceReadyDot}"/>
                     </DataTrigger>
                   </Style.Triggers>
                 </Style>
@@ -183,53 +187,30 @@
     </Border>
 
 
-    <Border Grid.Row="2" Padding="13,0" Background="{DynamicResource FooterFill}"
+    <Border Grid.Row="2" Background="{DynamicResource FooterFill}" Padding="12,4"
             BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0">
-      <Grid>
-        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-        <DockPanel x:Name="RunStatusRegion" Margin="0,0,8,0" ToolTip="{Binding Text, ElementName=StatusLine}">
-          <Ellipse DockPanel.Dock="Left" Width="8" Height="8" Margin="0,0,8,0" VerticalAlignment="Center">
-            <Ellipse.Style>
-              <Style TargetType="Ellipse">
-                <Setter Property="Fill" Value="{DynamicResource Teal}"/>
-                <Style.Triggers>
-                  <DataTrigger Binding="{Binding Tag, ElementName=RunStatusRegion}" Value="{x:Static controls:StatusTone.Running}">
-                    <Setter Property="Fill" Value="{DynamicResource StateRunningText}"/>
-                  </DataTrigger>
-                  <DataTrigger Binding="{Binding Tag, ElementName=RunStatusRegion}" Value="{x:Static controls:StatusTone.Stopped}">
-                    <Setter Property="Fill" Value="{DynamicResource TrayRunning}"/>
-                  </DataTrigger>
-                  <DataTrigger Binding="{Binding Tag, ElementName=RunStatusRegion}" Value="{x:Static controls:StatusTone.Error}">
-                    <Setter Property="Fill" Value="{DynamicResource StateErrorText}"/>
-                  </DataTrigger>
-                </Style.Triggers>
-              </Style>
-            </Ellipse.Style>
-          </Ellipse>
-          <TextBlock x:Name="RunIndicator" DockPanel.Dock="Left" Text="就绪" VerticalAlignment="Center" FontSize="12" FontWeight="SemiBold"/>
-          <TextBlock x:Name="StatusLine" Foreground="{DynamicResource Muted}" FontSize="12" Margin="9,0,0,0"
-                     VerticalAlignment="Center" TextTrimming="CharacterEllipsis">
-            <TextBlock.Style>
-              <Style TargetType="TextBlock">
-                <Style.Triggers>
-                  <DataTrigger Binding="{Binding Tag, ElementName=RunStatusRegion}" Value="{x:Static controls:StatusTone.Running}">
-                    <Setter Property="Visibility" Value="Collapsed"/>
-                  </DataTrigger>
-                  <DataTrigger Binding="{Binding Text, RelativeSource={RelativeSource Self}}" Value="序列已停止。">
-                    <Setter Property="Visibility" Value="Collapsed"/>
-                  </DataTrigger>
-                </Style.Triggers>
-              </Style>
-            </TextBlock.Style>
-          </TextBlock>
+      <StackPanel>
+        <DockPanel x:Name="RunPanel" Visibility="Collapsed" Margin="0,0,0,3">
+          <Button DockPanel.Dock="Right" x:Name="GlobalStop" Content="停止序列" Click="StopSequence"
+                  Style="{StaticResource DangerButton}" controls:WorkbenchIcon.Geometry="{StaticResource IconStop}"/>
+          <Button DockPanel.Dock="Right" x:Name="LocateTask" Content="当前针" Click="LocateActiveTask"
+                  Style="{StaticResource ToolbarButton}" controls:WorkbenchIcon.Geometry="{StaticResource IconLocate}"/>
+          <TextBlock x:Name="RunDetail" MaxHeight="48" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"
+                     Foreground="{DynamicResource Navy}" TextWrapping="Wrap"/>
         </DockPanel>
-        <Border Grid.Column="1" Margin="0,7" BorderBrush="{DynamicResource Line}" BorderThickness="1,0">
-          <TextBlock x:Name="StatusSequence" HorizontalAlignment="Center" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
-                     FontSize="12" Margin="8,0"/>
-        </Border>
-        <TextBlock x:Name="StatusEstimate" Grid.Column="2" HorizontalAlignment="Right" VerticalAlignment="Center"
-                   TextTrimming="CharacterEllipsis" FontSize="12" Margin="8,0,0,0"/>
-      </Grid>
+        <DockPanel>
+          <Button DockPanel.Dock="Right" Content="运行记录" Click="ShowRunHistory" Style="{StaticResource ToolbarButton}"
+                  MinHeight="25" Margin="10,0,0,0" Padding="6,2" controls:WorkbenchIcon.Geometry="{StaticResource IconList}"/>
+          <TextBlock x:Name="StatusEstimate" DockPanel.Dock="Right" VerticalAlignment="Center" FontSize="12" Margin="10,0,0,0"/>
+          <TextBlock x:Name="StatusSequence" DockPanel.Dock="Right" VerticalAlignment="Center" FontSize="12" Margin="8,0"/>
+          <StackPanel x:Name="RunStatusRegion" DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
+            <Ellipse Width="8" Height="8" Margin="0,0,7,0" Fill="{Binding Foreground, ElementName=RunIndicator}"/>
+            <TextBlock x:Name="RunIndicator" FontSize="12" FontWeight="SemiBold" Margin="0,0,9,0"/>
+          </StackPanel>
+          <TextBlock x:Name="StatusLine" Foreground="{DynamicResource Muted}" FontSize="12" VerticalAlignment="Center"
+                     TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+        </DockPanel>
+      </StackPanel>
     </Border>
     <TabControl Grid.Row="1" x:Name="MainTabs" TabStripPlacement="Left"
                 ItemContainerStyle="{StaticResource SidebarNavigationItem}" SelectionChanged="WorkbenchTabChanged">
@@ -240,7 +221,8 @@
               <ColumnDefinition Width="100"/>
               <ColumnDefinition Width="*"/>
             </Grid.ColumnDefinitions>
-            <Border Background="{DynamicResource Navy}" Padding="0,8,0,0">
+            <Border Background="{DynamicResource SidebarFill}" Padding="0,8,0,0"
+                    BorderBrush="{DynamicResource FrameLine}" BorderThickness="0,0,1,0">
               <TabPanel IsItemsHost="True" VerticalAlignment="Top" KeyboardNavigation.TabNavigation="Local"/>
             </Border>
             <ContentPresenter x:Name="PART_SelectedContentHost" Grid.Column="1" Margin="8,0,8,8"
@@ -257,7 +239,8 @@
             <DockPanel>
               <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
                 <Button x:Name="ToggleInjectionMapButton" Style="{StaticResource PaneButton}" Content="收起盘面" Click="ToggleInjectionMap"/>
-                <Button x:Name="RunButton" Style="{StaticResource Primary}" Content="开始序列" IsEnabled="False"
+                <Button x:Name="CheckSequenceButton" Style="{StaticResource ToolbarButton}" Content="检查序列" Click="CheckSequence" controls:WorkbenchIcon.Geometry="{StaticResource IconSelfTest}"/>
+                <Button x:Name="RunButton" ToolTipService.ShowOnDisabled="True" Style="{StaticResource Primary}" Content="开始序列" IsEnabled="False"
                         Click="RunInjection" controls:WorkbenchIcon.Geometry="{StaticResource IconPlay}"/>
                 <Button x:Name="StopButton" Style="{StaticResource DangerButton}" Content="停止序列" IsEnabled="False" Click="StopSequence" controls:WorkbenchIcon.Geometry="{StaticResource IconStop}"/>
               </StackPanel>
@@ -267,27 +250,31 @@
                 <Button Style="{StaticResource ToolbarButton}" Content="保存" Click="SaveInjection" controls:WorkbenchIcon.Geometry="{StaticResource IconSave}"/>
                 <Button Style="{StaticResource ToolbarButton}" Content="另存为…" Click="SaveInjectionAs" controls:WorkbenchIcon.Geometry="{StaticResource IconSaveAs}"/>
                 <Border Style="{StaticResource ToolbarDivider}"/>
-                <Button Style="{StaticResource ToolbarButton}" Content="添加行" Click="InsertInjection" controls:WorkbenchIcon.Geometry="{StaticResource IconAdd}"/>
-                <Button Style="{StaticResource ToolbarButton}" Content="删除行" Click="DeleteInjection" controls:WorkbenchIcon.Geometry="{StaticResource IconDelete}"/>
+                <Button Style="{StaticResource ToolbarButton}" Content="新增空白行" Click="AddBlankRow" Tag="Injection" controls:WorkbenchIcon.Geometry="{StaticResource IconAdd}"/>
+                <Button Style="{StaticResource ToolbarButton}" Content="复制行" Click="InsertInjection" x:Name="CopyInjectionButton" ToolTip="复制当前行的参数和瓶位" controls:WorkbenchIcon.Geometry="{StaticResource IconTableAdd}"/>
+                <Button Style="{StaticResource ToolbarButton}" x:Name="UndoInjectionButton" Content="撤销" Click="UndoBatch" IsEnabled="False" ToolTip="撤销最近一次批量操作 (Ctrl+Z)"/>
+                <Button Style="{StaticResource ToolbarButton}" x:Name="DeleteInjectionButton" Content="删除行" Click="DeleteInjection" controls:WorkbenchIcon.Geometry="{StaticResource IconDelete}"/>
                 <TextBlock x:Name="InjectionFileName" Style="{StaticResource FileCaption}"/>
               </WrapPanel>
             </DockPanel>
           </Border>
           <Grid Grid.Row="1">
             <Grid.ColumnDefinitions>
-              <ColumnDefinition Width="63*" MinWidth="340"/><ColumnDefinition Width="Auto"/>
-              <ColumnDefinition x:Name="InjectionMapColumn" Width="37*" MinWidth="298"/>
+              <ColumnDefinition Width="68*" MinWidth="340"/><ColumnDefinition Width="Auto"/>
+              <ColumnDefinition x:Name="InjectionMapColumn" Width="32*" MinWidth="298"/>
             </Grid.ColumnDefinitions>
             <Border Style="{StaticResource Card}">
               <DockPanel>
-                <DataGrid ScrollViewer.HorizontalScrollBarVisibility="Auto" x:Name="InjectionGrid" ItemsSource="{Binding Injections}" AutomationProperties.Name="进样序列表"
+                <Grid>
+                <DataGrid ScrollViewer.HorizontalScrollBarVisibility="Auto" x:Name="InjectionGrid" BeginningEdit="BeginInjectionEdit" ItemsSource="{Binding Injections}" AutomationProperties.Name="进样序列表"
                     PreviewMouseLeftButtonDown="SequenceCellLeftButtonDown"
                     PreviewMouseRightButtonDown="SelectSequenceContextTarget" ContextMenuOpening="PrepareSequenceContextMenu"
                     CurrentCellChanged="SequenceCurrentCellChanged" SelectedCellsChanged="SequenceViewSelectionChanged">
             <DataGrid.ContextMenu>
               <ContextMenu MinWidth="158">
-                <MenuItem Header="插入一行" Click="InsertInjection"/>
-                <MenuItem Header="插入多行…" Click="InsertMultipleInjection"/>
+                <MenuItem Header="新增空白行" Click="AddBlankRow" Tag="Injection"/>
+                <MenuItem Header="复制当前行" Click="InsertInjection" Tag="Copy"/>
+                <MenuItem Header="复制多行…" Tag="Copy" Click="InsertMultipleInjection"/>
                 <Separator/>
                 <MenuItem Header="向下填充" Tag="Fill" Click="FillInjection"/>
                 <MenuItem Header="向下序列填充" Tag="Series" Click="SeriesInjection"/>
@@ -322,7 +309,7 @@
                       </DockPanel.ToolTip>
                       <Path DockPanel.Dock="Right" Data="{StaticResource IconChevron}" Style="{StaticResource VectorStroke}"
                             Stroke="{DynamicResource Muted}" Width="8" Height="5" Margin="5,0,2,0" VerticalAlignment="Center"/>
-                      <TextBlock Text="{Binding Method.DisplayName}" TextTrimming="CharacterEllipsis"/>
+                      <TextBlock Text="{Binding Method.DisplayName}" ToolTip="{Binding Method.DisplayName}" TextTrimming="CharacterEllipsis"/>
                     </DockPanel>
                   </DataTemplate>
                 </DataGridTemplateColumn.CellTemplate>
@@ -336,7 +323,7 @@
               <DataGridTextColumn Header="采集时间 (min)" Binding="{Binding AcquisitionTime}" SortMemberPath="AcquisitionTime"
                                   CellStyle="{StaticResource InjectionValidationCell}" HeaderStyle="{StaticResource CenteredHeader}"
                                   ElementStyle="{StaticResource CenteredNumber}" EditingElementStyle="{StaticResource CenteredCellEditor}" Width="112" MinWidth="112"/>
-              <DataGridTemplateColumn Header="采集进度" HeaderStyle="{StaticResource CenteredHeader}" IsReadOnly="True" Width="1.2*" MinWidth="118" MaxWidth="225">
+              <DataGridTemplateColumn x:Name="ProgressColumn" Header="采集进度" HeaderStyle="{StaticResource CenteredHeader}" IsReadOnly="True" Width="1.2*" MinWidth="118" MaxWidth="225">
                 <DataGridTemplateColumn.CellTemplate>
                   <DataTemplate>
                     <Grid Height="20" ToolTip="剩余时间 / 总时长">
@@ -347,9 +334,17 @@
                   </DataTemplate>
                 </DataGridTemplateColumn.CellTemplate>
               </DataGridTemplateColumn>
-              <DataGridTemplateColumn Header="状态" HeaderStyle="{StaticResource CenteredHeader}" IsReadOnly="True" Width="86" MinWidth="86" CellTemplate="{StaticResource SequenceStatusCell}"/>
+              <DataGridTemplateColumn x:Name="InjectionStateColumn" Header="状态" HeaderStyle="{StaticResource CenteredHeader}" IsReadOnly="True" Width="86" MinWidth="86" CellTemplate="{StaticResource SequenceStatusCell}"/>
             </DataGrid.Columns>
           </DataGrid>
+                <StackPanel x:Name="EmptyInjection" HorizontalAlignment="Center" VerticalAlignment="Center">
+                  <TextBlock Text="可离线编辑和检查进样序列" Foreground="{DynamicResource Muted}" HorizontalAlignment="Center" Margin="0,0,0,8"/>
+                  <StackPanel Orientation="Horizontal">
+                    <Button Content="新建序列" Click="NewInjection" Style="{StaticResource Primary}"/>
+                    <Button Content="打开序列…" Click="OpenInjection" Style="{StaticResource ToolbarButton}"/>
+                  </StackPanel>
+                </StackPanel>
+                </Grid>
               </DockPanel>
             </Border>
             <GridSplitter x:Name="InjectionSplitter" Grid.Column="1" Style="{StaticResource WorkspaceSplitter}" ToolTip="拖动调整表格和盘面宽度"/>
@@ -367,7 +362,7 @@
           <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
           <Border Style="{StaticResource ToolbarBand}">
             <DockPanel>
-              <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+              <StackPanel x:Name="DilutionRunActions" DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Right">
                 <Button x:Name="ToggleDilutionDetailsButton" Style="{StaticResource PaneButton}" Content="收起详情" Click="ToggleDilutionDetails"/>
                 <Button x:Name="CalculateDilutionButton" Style="{StaticResource PaneButton}" Content="计算稀释" Click="CalculateDilution" controls:WorkbenchIcon.Geometry="{StaticResource IconCalc}"/>
                 <Button x:Name="DilutionRunButton" Style="{StaticResource Primary}" Content="开始稀释" IsEnabled="False"
@@ -381,16 +376,19 @@
                 <Button Style="{StaticResource ToolbarButton}" Content="保存" Click="SaveDilution" controls:WorkbenchIcon.Geometry="{StaticResource IconSave}"/>
                 <Button Style="{StaticResource ToolbarButton}" Content="另存为…" Click="SaveDilutionAs" controls:WorkbenchIcon.Geometry="{StaticResource IconSaveAs}"/>
                 <Border Style="{StaticResource ToolbarDivider}"/>
-                <Button Style="{StaticResource ToolbarButton}" Content="添加行" Click="InsertDilution" controls:WorkbenchIcon.Geometry="{StaticResource IconAdd}"/>
-                <Button Style="{StaticResource ToolbarButton}" Content="删除行" Click="DeleteDilution" controls:WorkbenchIcon.Geometry="{StaticResource IconDelete}"/>
-                <Button Style="{StaticResource ToolbarButton}" Content="批量添加…" Click="BatchAddDilutions" controls:WorkbenchIcon.Geometry="{StaticResource IconBatch}"/>
-                <Button Style="{StaticResource ToolbarButton}" Content="瓶位设置…" Click="EditDilutionBottleSettings" controls:WorkbenchIcon.Geometry="{StaticResource IconSliders}"/>
-                <Button Style="{StaticResource ToolbarButton}" Content="自动分配" Click="AllocateDilutionBottles" controls:WorkbenchIcon.Geometry="{StaticResource IconAssign}"
+                <Button Style="{StaticResource ToolbarButton}" Content="新增空白行" Click="AddBlankRow" Tag="Dilution" x:Name="NewDilutionRowButton" controls:WorkbenchIcon.Geometry="{StaticResource IconAdd}"/>
+                <Button Style="{StaticResource ToolbarButton}" Content="复制行" Click="InsertDilution" x:Name="CopyDilutionButton" ToolTip="复制当前行的参数和瓶位" controls:WorkbenchIcon.Geometry="{StaticResource IconTableAdd}"/>
+                <Button Style="{StaticResource ToolbarButton}" x:Name="UndoDilutionButton" Content="撤销" Click="UndoBatch" IsEnabled="False" ToolTip="撤销最近一次批量操作 (Ctrl+Z)"/>
+                <Button Style="{StaticResource ToolbarButton}" x:Name="DeleteDilutionButton" Content="删除行" Click="DeleteDilution" controls:WorkbenchIcon.Geometry="{StaticResource IconDelete}"/>
+                <Button Style="{StaticResource ToolbarButton}" x:Name="BatchDilutionButton" Content="批量添加…" Click="BatchAddDilutions" controls:WorkbenchIcon.Geometry="{StaticResource IconBatch}"/>
+                <Button Style="{StaticResource ToolbarButton}" x:Name="BottleSettingsButton" Content="瓶位设置…" Click="EditDilutionBottleSettings" controls:WorkbenchIcon.Geometry="{StaticResource IconSliders}"/>
+                <Button Style="{StaticResource ToolbarButton}" x:Name="AllocateButton" Content="自动分配" Click="AllocateDilutionBottles" controls:WorkbenchIcon.Geometry="{StaticResource IconAssign}"
                         ToolTip="仅填充空缺瓶位。右键可重新分配自动瓶位。">
                   <Button.ContextMenu><ContextMenu>
                     <MenuItem Header="重新分配自动瓶位" Click="ReassignDilutionBottles"/>
                   </ContextMenu></Button.ContextMenu>
                 </Button>
+                <Button x:Name="CopyRemaining" Style="{StaticResource ToolbarButton}" Content="未执行项另建序列" Click="CopyPendingDilutions" Visibility="Collapsed"/>
                 <TextBlock x:Name="DilutionFileName" Style="{StaticResource FileCaption}"/>
               </WrapPanel>
             </DockPanel>
@@ -423,8 +421,9 @@
                   </DataGrid.CommandBindings>
                   <DataGrid.ContextMenu>
                     <ContextMenu MinWidth="158">
-                      <MenuItem Header="插入一行" Click="InsertDilution"/>
-                      <MenuItem Header="插入多行…" Click="InsertMultipleDilution"/>
+                      <MenuItem Header="新增空白行" Click="AddBlankRow" Tag="Dilution"/>
+                      <MenuItem Header="复制当前行" Click="InsertDilution" Tag="Copy"/>
+                      <MenuItem Header="复制多行…" Tag="Copy" Click="InsertMultipleDilution"/>
                       <Separator/>
                       <MenuItem Header="向下填充" Tag="Fill" Click="FillDilution"/>
                       <MenuItem Header="向下序列填充" Tag="Fill" Click="SeriesDilution"/>
@@ -513,7 +512,7 @@
                   </DataGridTextColumn.CellStyle>
                 </DataGridTextColumn>
                 <DataGridTemplateColumn Header="状态" SortMemberPath="Configuration" IsReadOnly="True" Width=".95*" MinWidth="88"
-                                        ClipboardContentBinding="{Binding Configuration.Status}" CellTemplate="{StaticResource DilutionStatusCell}"/>
+                                        ClipboardContentBinding="{Binding DisplayStatus}" CellTemplate="{StaticResource DilutionStatusCell}"/>
                   </DataGrid.Columns>
                 </DataGrid>
               </DockPanel>
@@ -572,6 +571,11 @@
                   </ScrollViewer>
                 </TabItem>
 
+                <TabItem Header="全批用量">
+                  <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <StackPanel x:Name="DilutionSummaryPanel" Margin="1,0,5,3"/>
+                  </ScrollViewer>
+                </TabItem>
               </TabControl>
             </Border>
           </Grid>
@@ -579,7 +583,7 @@
       </TabItem>
 
       <TabItem Header="进样器方法" controls:WorkbenchIcon.Geometry="{StaticResource IconSliders}">
-        <Grid Margin="0,8,0,0" TextElement.Foreground="{DynamicResource TextMain}">
+        <Grid x:Name="MethodWorkspace" Margin="0,8,0,0" TextElement.Foreground="{DynamicResource TextMain}">
           <Grid.ColumnDefinitions><ColumnDefinition Width="246"/><ColumnDefinition Width="12"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
           <Border Style="{StaticResource Card}" Padding="10">
             <DockPanel>
@@ -597,10 +601,10 @@
             <DockPanel>
               <Border DockPanel.Dock="Top" BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1" Padding="12,8,6,4">
                 <DockPanel>
-                  <TextBlock DockPanel.Dock="Left" Text="方法参数" FontSize="15" FontWeight="SemiBold" Margin="0,6,12,3"/>
+                  <TextBlock DockPanel.Dock="Left" x:Name="MethodHeading" Text="方法参数" FontSize="15" FontWeight="SemiBold" Margin="0,6,12,3"/>
                   <WrapPanel>
                     <Button Style="{StaticResource ToolbarButton}" Content="导入方法…" Click="OpenMethod" controls:WorkbenchIcon.Geometry="{StaticResource IconImport}"/>
-                    <Button Style="{StaticResource Primary}" Content="保存方法" Click="SaveMethod" controls:WorkbenchIcon.Geometry="{StaticResource IconSave}"/>
+                    <Button Style="{StaticResource Primary}" x:Name="SaveMethodButton" Content="保存方法" Click="SaveMethod" controls:WorkbenchIcon.Geometry="{StaticResource IconSave}"/>
                     <Button Style="{StaticResource ToolbarButton}" Content="导出方法…" Click="ExportMethod" controls:WorkbenchIcon.Geometry="{StaticResource IconExport}"/>
                     <Button x:Name="DeleteMethodButton" Style="{StaticResource DangerButton}" Content="删除所选方法" IsEnabled="False" Click="DeleteMethod" controls:WorkbenchIcon.Geometry="{StaticResource IconDelete}"/>
                     <Button Style="{StaticResource ToolbarButton}" Content="打开方法目录" ToolTip="{Binding MethodDirectory}" Click="OpenMethodDirectory" controls:WorkbenchIcon.Geometry="{StaticResource IconOpen}"/>
@@ -625,16 +629,18 @@
                   </Border>
                   <Border Style="{StaticResource Card}" Background="{DynamicResource Alternate}" Padding="12" Margin="0,0,0,10">
                     <StackPanel>
-                      <TextBlock Text="洗针参数" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,9"/>
+                      <TextBlock Text="洗针参数" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                      <TextBlock Text="AS160 单通道使用固件默认后洗。以下设置只随方法保存，不下发到设备。" TextWrapping="Wrap"
+                                 Foreground="{DynamicResource Warning}" Margin="0,0,0,8"/>
                       <Grid>
                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="12"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                         <StackPanel>
                           <Label Style="{StaticResource FieldLabel}" Target="{Binding ElementName=MethodWash}" Content="洗针模式"/>
-                          <ComboBox x:Name="MethodWash" Height="34" Style="{StaticResource FormCombo}" DisplayMemberPath="Label" SelectedValuePath="Value"/>
+                          <ComboBox x:Name="MethodWash" IsEnabled="False" Height="34" Style="{StaticResource FormCombo}" DisplayMemberPath="Label" SelectedValuePath="Value"/>
                         </StackPanel>
                         <StackPanel Grid.Column="2">
                           <Label Style="{StaticResource FieldLabel}" Target="{Binding ElementName=MethodWashVolume}" Content="清洗体积 (µL)"/>
-                          <TextBox x:Name="MethodWashVolume" Height="34" FontFamily="Segoe UI"/>
+                          <TextBox x:Name="MethodWashVolume" IsReadOnly="True" IsEnabled="False" Height="34" FontFamily="Segoe UI"/>
                         </StackPanel>
                       </Grid>
                     </StackPanel>
@@ -655,6 +661,13 @@
                       </Grid>
                     </StackPanel>
                   </Border>
+                  <StackPanel Margin="0,12,0,0">
+                    <TextBlock x:Name="MethodReferences" TextWrapping="Wrap" Foreground="{DynamicResource Muted}"/>
+                    <WrapPanel Margin="0,6,0,0">
+                      <Button Content="比较方法与更新引用…" Click="CompareMethods" Style="{StaticResource ToolbarButton}" controls:WorkbenchIcon.Geometry="{StaticResource IconLayers}"/>
+                      <Button x:Name="RestoreMethodButton" Content="恢复上次移除的方法" Click="RestoreMethod" Visibility="Collapsed" Style="{StaticResource ToolbarButton}"/>
+                    </WrapPanel>
+                  </StackPanel>
                   </StackPanel>
                 </Grid>
               </ScrollViewer>

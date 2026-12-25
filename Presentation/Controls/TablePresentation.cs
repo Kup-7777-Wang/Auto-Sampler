@@ -40,7 +40,9 @@ public enum StatusTone { Idle, Running, Complete, Stopped, Error, Skipped }
 
 public sealed class SequenceStatusToneConverter : IValueConverter
 {
-    public object Convert(object value, Type targetType, object? parameter, CultureInfo culture) => value switch
+    public object Convert(object value, Type targetType, object? parameter, CultureInfo culture) => Classify(value);
+
+    public static StatusTone Classify(object? value) => value switch
     {
         "等待切阀" or "采集中" or "等待设备完成" or "运行中" => StatusTone.Running,
         "已完成" or "已计算" or "正常" or "就绪" => StatusTone.Complete,

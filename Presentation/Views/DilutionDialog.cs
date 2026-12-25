@@ -26,7 +26,12 @@ internal sealed class DilutionDialog : Window
         FontSize = owner.FontSize;
         SetResourceReference(BackgroundProperty, "Surface");
         SetResourceReference(ForegroundProperty, "TextMain");
-        Content = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = _form };
+        var body = new DockPanel();
+        _actions.Margin = new Thickness(16, 6, 16, 12);
+        DockPanel.SetDock(_actions, Dock.Bottom);
+        body.Children.Add(_actions);
+        body.Children.Add(new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = _form });
+        Content = body;
     }
 
     private TextBox Input(string label, string value)
@@ -78,7 +83,6 @@ internal sealed class DilutionDialog : Window
     private void Finish()
     {
         _form.Children.Add(_message);
-        _form.Children.Add(_actions);
         var cancel = Action("取消");
         cancel.IsCancel = true;
     }
@@ -134,7 +138,7 @@ internal sealed class DilutionDialog : Window
     public static DilutionBatchPreview? Batch(Window owner, InstrumentProfile profile,
         DilutionAllocationSettings settings, Func<DilutionBatchRequest, DilutionBatchPreview> preview)
     {
-        var dialog = new DilutionDialog(owner, "批量添加稀释任务", 475);
+        var dialog = new DilutionDialog(owner, "批量添加稀释任务", Math.Min(560, SystemParameters.WorkArea.Width - 36));
         var prefix = dialog.Input("样品名称前缀", "样品");
         var number = dialog.Input("起始编号", "1");
         var count = dialog.Input("样品数量", "5");
@@ -156,10 +160,14 @@ internal sealed class DilutionDialog : Window
         foreach (var entry in new[] { mode, order })
             entry.SelectionChanged += (_, _) => InvalidatePreview();
         skip.Click += (_, _) => InvalidatePreview();
-        inspect.Click += (_, _) => result = Build();
-        apply.Click += (_, _) =>
+        inspect.Click += (_, _) =>
         {
             result = Build();
+            dialog.UpdateLayout();
+            dialog._message.BringIntoView(new Rect(0, 0, 1, 24));
+        };
+        apply.Click += (_, _) =>
+        {
             if (result is { CanApply: true })
                 dialog.DialogResult = true;
         };
@@ -168,6 +176,7 @@ internal sealed class DilutionDialog : Window
         void InvalidatePreview()
         {
             apply.IsEnabled = false;
+            result = null;
             dialog.Message(null);
         }
 
@@ -186,9 +195,9 @@ internal sealed class DilutionDialog : Window
             var message = total == 0 ? "" :
                 $"样品 {total} 个 · 一级 {(candidate.StageCount == 1 ? total : 0)} · 二级 {(candidate.StageCount == 2 ? total : 0)}\n" +
                 $"母液瓶 {total} · 需用中间瓶 {(candidate.StageCount == 2 ? total : 0)} · 目标瓶 {total} · 稀释液 {candidate.DiluentVolume:0.0} µL\n" +
-                string.Join("\n", candidate.Rows.Take(3).Select(row =>
-                    $"{row.Name}　{row.Source} → {(candidate.StageCount == 2 ? (string.IsNullOrEmpty(row.Intermediate) ? "待分配" : row.Intermediate) + " → " : "")}{row.Destination}")) +
-                (total > 3 ? $"\n另有 {total - 3} 行" : "");
+                string.Concat(candidate.Notices.Select(notice => notice + "\n")) +
+                string.Join("\n", candidate.Rows.Select(row =>
+                    $"第 {row.Number} 行　{row.Name}　{row.Source} → {(candidate.StageCount == 2 ? (string.IsNullOrEmpty(row.Intermediate) ? "待分配" : row.Intermediate) + " → " : "")}{row.Destination}"));
             dialog.Message(string.Join("\n", new[] { message, candidate.Error }.Where(text => !string.IsNullOrEmpty(text))),
                 candidate.Error is not null);
             return candidate;

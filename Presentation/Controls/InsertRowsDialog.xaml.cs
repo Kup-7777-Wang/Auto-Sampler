@@ -15,7 +15,7 @@ public partial class InsertRowsDialog : UserControl
     internal static int Prompt(Window owner)
     {
         var input = new InsertRowsDialog();
-        var dialog = new WorkbenchDialog(owner, "插入多行", "IconTableAdd", 380, input, minBodyHeight: 80);
+        var dialog = new WorkbenchDialog(owner, "复制多行", "IconTableAdd", 380, input, minBodyHeight: 80);
         dialog.AddAction("取消", cancel: true).Width = 80;
         var confirm = dialog.AddAction("确定", WorkbenchDialogTone.Primary);
         confirm.Width = 80;
@@ -90,7 +90,7 @@ public partial class InsertRowsDialog : UserControl
         if (sign.Length > 0 && digits.StartsWith(sign, StringComparison.Ordinal))
             digits = digits[sign.Length..];
         return digits.Length > 0 && digits.All(char.IsAsciiDigit) && !int.TryParse(text, out _)
-            ? "插入行数超出允许范围"
+            ? "复制行数超出允许范围"
             : "请输入有效的正整数";
     }
 }

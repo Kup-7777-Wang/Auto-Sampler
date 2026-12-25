@@ -29,8 +29,11 @@ public partial class MainWindow
             if (_as160Device is not { } device)
                 return _defaultInjectionDevice is SimulatedInjectionDevice ? "模拟设备" : "设备未连接";
             var state = device.ConnectionError is not null ? "连接中断" :
+                _recoveringAs160 || _running?.IsCancellationRequested == true ? "停止确认中" :
                 _running is not null ? "运行中" :
                 device.NeedsRecovery ? "待恢复" :
+                device.ParameterSavePending ? "保存未确认" :
+                device.PendingParameterReview is not null ? "参数待复核" :
                 device.StartProblem() is null ? "已就绪" : "等待就绪";
             return $"{device.Port} · {state}";
         }
@@ -47,7 +50,9 @@ public partial class MainWindow
         UpdateDeviceControls();
         try
         {
+            var simulated = UsesSimulation;
             _as160Device = await As160DeviceDialog.ShowAsync(this, _as160Device, _lastSerialPort);
+            if (simulated != UsesSimulation) SwitchExecutionMode(simulated);
             if (_as160Device is { } device)
             {
                 _lastSerialPort = device.Port;
@@ -79,7 +84,7 @@ public partial class MainWindow
             if (_as160Device is { NeedsRecovery: true })
                 StatusLine.Text = "请先执行「停止并恢复」。";
             else
-                StatusLine.Text = _as160Device is null ? "" : "实机进样使用固件默认后洗。";
+                StatusLine.Text = _as160Device is null ? "" : _as160Device.StartProblem() ?? "实机进样使用固件默认后洗。";
         }
         finally
         {
@@ -122,16 +127,16 @@ public partial class MainWindow
         var canOperate = !running && !_serialSettingsOpen && !_diagnosticsOpen && !_recoveringAs160;
         DeviceSettingsButton.IsEnabled = canOperate;
         DiagnosticsButton.IsEnabled = canOperate;
-        RunButton.IsEnabled = canOperate && DeviceCanRun;
-        DilutionRunButton.IsEnabled = canOperate && _as160Device is not null && DeviceCanRun;
+        if (running) RunButton.IsEnabled = false;
+        DilutionRunButton.IsEnabled = !_dilutionDispatched && canOperate && _as160Device is not null && DeviceCanRun;
         RunButton.Content = UsesSimulation ? "开始模拟" : "开始序列";
         _displayedDeviceStatus = DeviceModeText;
         PropertyChanged?.Invoke(this, new(nameof(DeviceModeText)));
         PropertyChanged?.Invoke(this, new(nameof(DeviceReady)));
         PropertyChanged?.Invoke(this, new(nameof(TrayStatusText)));
         StopButton.IsEnabled = DilutionStopButton.IsEnabled =
-            !_serialSettingsOpen && !_diagnosticsOpen && !_recoveringAs160 && (running || recoveryNeeded);
-        StopButton.Content = !running && recoveryNeeded ? "停止并恢复" : "停止序列";
+            !_serialSettingsOpen && !_diagnosticsOpen && !_recoveringAs160 && (running || recoveryNeeded) && _running?.IsCancellationRequested != true;
+        StopButton.Content = !running && recoveryNeeded ? "停止并恢复" : _dilutionRunning ? "停止稀释" : "停止序列";
         DilutionStopButton.Content = !running && recoveryNeeded ? "停止并恢复" :
             running && !_dilutionRunning ? "停止序列" : "停止稀释";
         UpdateWorkbenchStatus();

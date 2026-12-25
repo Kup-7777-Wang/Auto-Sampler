@@ -66,7 +66,7 @@ internal static class SequenceGridEditing
             return false;
 
         var source = SequenceTableView.ViewedCell(grid).Item as T;
-        var index = source is null ? rows.Count : rows.IndexOf(source) + 1;
+        var index = source is null || source.IsLocked ? rows.Count : rows.IndexOf(source) + 1;
         var first = create(source);
         rows.Insert(index, first);
         attach(first);

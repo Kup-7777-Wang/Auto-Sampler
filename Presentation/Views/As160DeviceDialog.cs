@@ -22,6 +22,7 @@ internal sealed class As160DeviceDialog
     private Task? _operation;
     private bool _busy;
     private bool _connecting;
+    private string? _connectionFailure;
 
     private As160DeviceDialog(Window owner, As160Device? device, string? lastPort)
     {
@@ -118,6 +119,7 @@ internal sealed class As160DeviceDialog
 
         _busy = true;
         _connecting = connecting;
+        _connectionFailure = null;
         _notice.Text = connecting ? "正在连接。若仪器正在自检，请等待完成。" : "";
         UpdateStatus();
         try
@@ -129,11 +131,11 @@ internal sealed class As160DeviceDialog
         }
         catch (UnauthorizedAccessException)
         {
-            _notice.Text = "无法打开串口。请检查其他软件是否正在使用该端口，然后重试。";
+            _connectionFailure = "无法打开串口。请检查其他软件是否正在使用该端口，然后重试。";
         }
         catch (Exception error) when (error is IOException or InvalidOperationException or ArgumentException or TimeoutException)
         {
-            _notice.Text = error.Message;
+            _connectionFailure = error.Message;
         }
         finally
         {
@@ -152,7 +154,7 @@ internal sealed class As160DeviceDialog
         if (previous is not null)
         {
             await previous.DisposeAsync();
-            if (!needsRecovery)
+            if (!needsRecovery && previous.PendingParameterReview is null)
                 _device = null;
         }
 
@@ -161,6 +163,8 @@ internal sealed class As160DeviceDialog
         try
         {
             token.ThrowIfCancellationRequested();
+            if (previous is not null)
+                candidate.CarryOverReview(previous);
             if (!needsRecovery)
             {
                 await candidate.InitializeAsync(token);
@@ -169,7 +173,6 @@ internal sealed class As160DeviceDialog
 
             token.ThrowIfCancellationRequested();
             _device = candidate;
-            _notice.Text = needsRecovery ? "串口已打开。请返回序列页，点击「停止并恢复」。" : "仪器已就绪，可以开始运行。";
         }
         catch
         {
@@ -180,7 +183,7 @@ internal sealed class As160DeviceDialog
 
     private async Task DisconnectAsync()
     {
-        if (_device is not { NeedsRecovery: false } device)
+        if (_device is not { NeedsRecovery: false, PendingParameterReview: null } device)
             return;
         await device.DisposeAsync();
         _device = null;
@@ -190,19 +193,41 @@ internal sealed class As160DeviceDialog
     private void UpdateStatus()
     {
         var device = _device;
-        var canReconnect = device is not null && (device.ConnectionError is not null || device.FreshStatus is null ||
+        var canReconnect = device is not null && (device.ConnectionError is not null || device.FreshStatus is null || device.ParameterSavePending ||
             !device.NeedsRecovery && device.QueryVersion is null);
-        _state.Text = _busy ? (_connecting ? "连接中" : "正在断开") :
-            device is null ? "未连接" : device.ConnectionError is not null ? $"{device.Port} · 连接中断" :
-            device.NeedsRecovery ? $"{device.Port} · 待恢复" :
-            device.StartProblem() is null ? $"{device.Port} · 已就绪" : $"{device.Port} · 等待仪器就绪";
+        if (_busy)
+            _state.Text = _connecting ? "连接中" : "正在断开";
+        else if (device is null)
+        {
+            _state.Text = "未连接";
+            if (_connectionFailure is not null)
+                _notice.Text = _connectionFailure;
+        }
+        else
+        {
+            var (state, notice) = device switch
+            {
+                { ConnectionError: not null } => ("连接中断", "请检查仪器供电和通信线，然后重新连接。"),
+                { NeedsRecovery: true } => ("待恢复", "请返回序列页，点击「停止并恢复」并等待设备空闲。"),
+                { ParameterSavePending: true } => ("保存未确认", "请等待保存应答。长时间无应答时，重新连接后需在设备调试中核对参数。"),
+                { QueryVersion: null } => ("连接未完成", "请重新连接以完成仪器版本查询。"),
+                { FreshStatus: null } => ("状态已过期", "未收到最新状态，请检查通信线或重新连接。"),
+                { FreshStatus.IsFault: true } => ("仪器异常", "请在仪器端排除异常，等待设备恢复空闲。"),
+                { FreshStatus.State: As160State.SelfTest } => ("自检中", "请等待仪器自检完成。"),
+                { PendingParameterReview: { } review } => ("参数待复核", $"请在设备调试中读取并核对「{review.Parameter.Label}」。"),
+                { FreshStatus.State: As160State.Idle } => ("已就绪", "仪器已空闲，可以开始运行。"),
+                _ => ("仪器忙", "请等待设备恢复空闲。")
+            };
+            _state.Text = $"{device.Port} · {state}";
+            _notice.Text = _connectionFailure ?? notice;
+        }
 
         _ports.IsEnabled = !_busy && device is null;
         _refresh.IsEnabled = !_busy && device is null;
         _connect.IsEnabled = !_busy && _ports.SelectedItem is string && (device is null || canReconnect);
         _connect.Content = device is null ? "连接" : "重新连接";
         _connect.Visibility = device is null || canReconnect ? Visibility.Visible : Visibility.Collapsed;
-        _disconnect.Visibility = device is { NeedsRecovery: false } ? Visibility.Visible : Visibility.Collapsed;
+        _disconnect.Visibility = device is { NeedsRecovery: false, PendingParameterReview: null } ? Visibility.Visible : Visibility.Collapsed;
         _disconnect.IsEnabled = !_busy;
         _close.Content = _connecting ? "取消" : "返回";
     }

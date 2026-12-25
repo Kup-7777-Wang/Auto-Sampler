@@ -13,6 +13,25 @@ internal sealed partial class As160Device
     private long _awaitingSaveSince;
     private string? _diagnosticInstrumentVersion;
 
+    internal sealed record ParameterReview(As160Parameter Parameter, string Expected, string? Readback = null);
+    private volatile ParameterReview? _pendingParameterReview;
+    public ParameterReview? PendingParameterReview => _pendingParameterReview;
+
+    // Reopening a port cannot prove that the earlier write was applied.
+    internal void CarryOverReview(As160Device previous)
+    {
+        if (string.Equals(previous.Port, Port, StringComparison.OrdinalIgnoreCase) && previous.PendingParameterReview is { } review)
+            _pendingParameterReview = review with { Readback = null };
+    }
+
+    internal bool AcceptReviewedValue(ParameterReview review)
+    {
+        if (review.Readback is null || StartProblemCore() is not null || !ReferenceEquals(_pendingParameterReview, review))
+            return false;
+        _pendingParameterReview = null;
+        return true;
+    }
+
     public string? InstrumentVersion => _diagnosticInstrumentVersion ?? QueryVersion?.ToString();
     public string? TriggerBoardVersion { get; private set; }
 
@@ -43,8 +62,14 @@ internal sealed partial class As160Device
         }
     }
 
-    public async Task<string> ReadParameterAsync(As160Parameter parameter, CancellationToken token) =>
-        parameter.Format(await ReadParameterBytesAsync(parameter, token).ConfigureAwait(false));
+    public async Task<string> ReadParameterAsync(As160Parameter parameter, CancellationToken token)
+    {
+        var review = PendingParameterReview;
+        var value = parameter.Format(await ReadParameterBytesAsync(parameter, token).ConfigureAwait(false));
+        if (review is not null && review.Parameter == parameter && ReferenceEquals(review, PendingParameterReview))
+            _pendingParameterReview = review with { Readback = value };
+        return value;
+    }
 
     public async Task<float[]> ReadDualChannelAsync(CancellationToken token)
     {
@@ -66,6 +91,8 @@ internal sealed partial class As160Device
     private async Task<byte[]> ReadDiagnosticAsync(ushort function, byte[] args, ushort resultFunction,
         int length, CancellationToken token)
     {
+        if (ParameterSavePending || NeedsRecovery)
+            throw new InvalidOperationException("请等待设备停止并确认保存结果后再读取。");
         using var exchange = await _connection.SendAsync(function, args, token).ConfigureAwait(false);
         byte[]? data = null;
         await exchange.WaitAsync(message =>
@@ -90,11 +117,10 @@ internal sealed partial class As160Device
     {
         var payload = parameter.Encode(value, second);
         RequireDiagnosticIdle();
-        if (ParameterSavePending)
-            throw new InvalidOperationException("前一次参数保存尚未确认，请先等待保存结果或核对设备。");
         token.ThrowIfCancellationRequested();
 
         // Save completion is a broadcast with SN=0. Serialize writes until it arrives.
+        _pendingParameterReview = new(parameter, parameter.Format(payload));
         Volatile.Write(ref _awaitingSaveSince, Stopwatch.GetTimestamp());
         if (parameter.IsCalibration)
             Volatile.Write(ref _recoverySince, MotionPending);
@@ -113,6 +139,7 @@ internal sealed partial class As160Device
                 if (message.ResultFor(Acknowledge) == 1)
                 {
                     Volatile.Write(ref _awaitingSaveSince, 0);
+                    _pendingParameterReview = null;
                     if (parameter.IsCalibration)
                         MarkMotionIdle();
                     throw new InvalidOperationException("设备拒绝写入参数。");
@@ -148,7 +175,7 @@ internal sealed partial class As160Device
         string actual;
         try
         {
-            actual = await ReadParameterAsync(parameter, token).ConfigureAwait(false);
+            actual = parameter.Format(await ReadParameterBytesAsync(parameter, token).ConfigureAwait(false));
         }
         catch (Exception error) when (error is IOException or InvalidDataException or TimeoutException or InvalidOperationException)
         {
@@ -156,6 +183,7 @@ internal sealed partial class As160Device
         }
         if (actual != parameter.Format(payload))
             throw new InvalidDataException($"设备已报告保存成功，但读回值为 {actual}，与写入值不一致。");
+        _pendingParameterReview = null;
         return actual;
     }
 

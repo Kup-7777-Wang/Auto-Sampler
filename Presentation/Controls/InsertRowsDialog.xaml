@@ -39,7 +39,7 @@
       <ColumnDefinition Width="Auto"/>
     </Grid.ColumnDefinitions>
     <Grid.RowDefinitions><RowDefinition Height="40"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-    <Label Content="插入行数" Target="{Binding ElementName=NumberInput}" FontSize="15" Padding="0"
+    <Label Content="复制行数" Target="{Binding ElementName=NumberInput}" FontSize="15" Padding="0"
            VerticalAlignment="Center" Margin="0,0,16,0"/>
     <Grid x:Name="NumericEntry" Grid.Column="1" Width="208" HorizontalAlignment="Left">
       <Border Background="{DynamicResource Surface}" CornerRadius="6" Padding="1">
@@ -48,7 +48,7 @@
           <TextBox x:Name="NumberInput" BorderThickness="0" Background="Transparent" Padding="4,0"
                    FontFamily="Segoe UI" FontSize="18" TextAlignment="Center"
                    VerticalContentAlignment="Center" FocusVisualStyle="{x:Null}"
-                   AutomationProperties.Name="插入行数" TextChanged="InputChanged" PreviewKeyDown="InputKeyDown"/>
+                   AutomationProperties.Name="复制行数" TextChanged="InputChanged" PreviewKeyDown="InputKeyDown"/>
           <Border Grid.Column="1" BorderBrush="{DynamicResource Line}" BorderThickness="1,0,0,0">
             <Grid>
               <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="*"/></Grid.RowDefinitions>

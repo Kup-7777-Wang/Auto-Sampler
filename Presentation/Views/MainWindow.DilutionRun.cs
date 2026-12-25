@@ -11,6 +11,7 @@ public partial class MainWindow
     private bool _dilutionRunning;
     private bool _dilutionDispatched;
     private DilutionRow? _activeDilutionRow;
+    private string _activeDilutionStep = "";
 
     private async void StartDilution(object sender, RoutedEventArgs e)
     {
@@ -49,9 +50,15 @@ public partial class MainWindow
             return;
         }
 
+        if (!ConfirmDilutionStart(plan))
+            return;
+        // The instrument may change state while the operator reviews the batch.
+        if (device.StartProblem() is { } changed)
+        {
+            ShowDilutionStartWarning(changed);
+            return;
+        }
         var jobs = DilutionSequenceRunner.CreateJobs(Dilutions, plan);
-
-
         await (_sequenceRunTask = RunDilutionAsync(device, jobs));
     }
 
@@ -62,14 +69,19 @@ public partial class MainWindow
         _dilutionRunning = true;
         try
         {
+            BeginRunLog(false);
             SetRunning(true);
             await new DilutionSequenceRunner(device).RunAsync(jobs, cancellation.Token, (job, step) =>
             {
                 _activeDilutionRow = job.Row;
                 _dilutionDispatched = true;
-                StatusLine.Text = $"第 {job.Row.Number} 行 · 第 {step.Stage}/{job.Volumes.Steps.Count} 级 · {step.Source} → {step.Destination}";
+                _activeDilutionStep = $"第 {job.Row.Number} 行 · 第 {step.Stage}/{job.Volumes.Steps.Count} 级 · {step.Source} → {step.Destination}";
+                StatusLine.Text = _activeDilutionStep;
+                LogRunEvent(job.Row, "开始稀释", $"{_activeDilutionStep} · 计划取 {step.MotherVolume:0.0} µL，加 {step.DiluentVolume:0.0} µL");
                 UpdateWorkbenchStatus();
-            }, _shutdown.Token);
+            }, _shutdown.Token, (job, step) =>
+                LogRunEvent(job.Row, "稀释级已确认",
+                    $"第 {step.Stage}/{job.Volumes.Steps.Count} 级 · {step.Source} → {step.Destination} · 取 {step.MotherVolume:0.0} µL，加 {step.DiluentVolume:0.0} µL"));
             StatusLine.Text = $"实机稀释已完成，共 {jobs.Count} 行、{jobs.Sum(job => job.Volumes.Steps.Count)} 组。";
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)

@@ -339,6 +339,9 @@
               <StackPanel>
                 <TextBlock x:Name="ParameterName" Style="{StaticResource DiagnosticsHeading}" FontSize="17"
                            TextWrapping="Wrap" Margin="0,0,0,14"/>
+                <TextBlock x:Name="ReviewNotice" TextWrapping="Wrap" Margin="0,0,0,12"
+                           Foreground="{DynamicResource Warning}" Visibility="Collapsed"
+                           AutomationProperties.LiveSetting="Polite"/>
                 <StackPanel x:Name="ParameterFields">
                   <DockPanel Margin="0,0,0,12">
                     <Button x:Name="ReadButton" DockPanel.Dock="Right" Content="读取" Click="ReadParameter" Width="84"/>
@@ -358,6 +361,9 @@
                                ToolTip="校准参数 2" AutomationProperties.Name="校准参数 2"/>
                     </UniformGrid>
                   </DockPanel>
+                  <TextBlock x:Name="CalibrationNote" Visibility="Collapsed" TextWrapping="Wrap"
+                             Text="从左至右依次输入校准参数 1 和 2。写入后仪器将执行校准移动。"
+                             Foreground="{DynamicResource Muted}"/>
                 </StackPanel>
               </StackPanel>
             </ScrollViewer>

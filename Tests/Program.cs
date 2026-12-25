@@ -227,6 +227,105 @@ Verify("粘贴先读取倍数再处理瓶位，保持所粘贴中间瓶优先", 
     True(DilutionPaste.Validate(DilutionPaste.Parse("invalid"), ["Enabled"]) is not null);
 });
 
+string[] pasteColumns = ["Source", "Factor", "Level", "Intermediate", "Destination", "Configuration"];
+
+Verify("三列粘贴默认写入目标瓶，取消预览不改动原瓶位", () =>
+{
+    var old = Row(1, "500", middle: "L-80");
+    var lines = DilutionPaste.Parse("L-2\t10\tR-8");
+    var result = DilutionPastePlan.Prepare([old], 0, lines, pasteColumns, allocator, defaults);
+    True(result.Error is null && result.CanChooseLastField);
+    Equal("Destination", result.Fields[^1]);
+    Equal("R-8", result.Drafts[0].Destination);
+    Equal("", result.Drafts[0].Intermediate);
+    Equal("L-80", old.Intermediate);
+    Equal("R-1", old.Destination);
+    Equal("500", old.Factor);
+    var invalid = DilutionPastePlan.Prepare([old], 0, lines, pasteColumns, allocator, defaults, lastIsMiddle: true);
+    True(invalid.Error?.Contains("仅二级") == true && invalid.Drafts.Count == 0);
+});
+
+Verify("二级稀释三列粘贴可指定末列为中间瓶，保留原目标瓶", () =>
+{
+    var old = Row(1, "50");
+    var lines = DilutionPaste.Parse("L-2\t500\tL-77");
+    var result = DilutionPastePlan.Prepare([old], 0, lines, pasteColumns, allocator, confirmed, lastIsMiddle: true);
+    True(result.Error is null && result.CanChooseLastField);
+    Equal("Intermediate", result.Fields[^1]);
+    Equal("L-77", result.Drafts[0].Intermediate);
+    Equal(BottleAssignment.Manual, result.Drafts[0].IntermediateAssignment);
+    Equal("R-1", result.Drafts[0].Destination);
+    Equal("", old.Intermediate);
+});
+
+Verify("混合级数四列粘贴保留中间空格，任一禁用格有值则整批拒绝", () =>
+{
+    var valid = DilutionPaste.Parse("L-1\t10\t\tR-1\nL-2\t500\tL-78\tR-2");
+    var result = DilutionPastePlan.Prepare([], 0, valid, pasteColumns, allocator, defaults);
+    True(result.Error is null && !result.CanChooseLastField);
+    Equal("", result.Drafts[0].Intermediate);
+    Equal("R-1", result.Drafts[0].Destination);
+    Equal("L-78", result.Drafts[1].Intermediate);
+    var invalid = DilutionPaste.Parse("L-2\t500\tL-78\tR-2\nL-1\t10\tL-79\tR-1");
+    var refused = DilutionPastePlan.Prepare([], 0, invalid, pasteColumns, allocator, defaults);
+    True(refused.Error?.Contains("第 2 行") == true && refused.Drafts.Count == 0);
+    var ragged = DilutionPaste.Parse("L-1\t10\tR-1\nL-2\t500\tL-78\tR-2");
+    True(DilutionPastePlan.Prepare([], 0, ragged, pasteColumns, allocator, defaults).Error is not null);
+});
+
+Verify("整行粘贴保留级数和状态的只读映射，手动中间瓶不被重分配", () =>
+{
+    var lines = DilutionPaste.Parse("L-2\t500\t二级\tL-77\tR-8\t就绪");
+    var result = DilutionPastePlan.Prepare([], 0, lines, pasteColumns, allocator, confirmed);
+    True(result.Error is null && result.Fields.SequenceEqual(pasteColumns));
+    Equal("L-77", result.Drafts[0].Intermediate);
+    Equal("R-8", result.Drafts[0].Destination);
+});
+
+Verify("不可将瓶号当作只读级数忽略", () =>
+{
+    var lines = DilutionPaste.Parse("L-2\t500\t二级\tL-77\tR-8\nL-3\t10\tR-3\t\tR-9");
+    var result = DilutionPastePlan.Prepare([], 0, lines, pasteColumns, allocator, defaults);
+    True(result.Error?.Contains("R-3") == true && result.Drafts.Count == 0);
+});
+
+Verify("粘贴预览只给变更行自动分配并避让既有瓶位", () =>
+{
+    var rows = new[] { Row(1, "500", middle: "L-80"), Row(2, "10"), Row(3, "500") };
+    var lines = DilutionPaste.Parse("L-2\t500\tR-8");
+    var result = DilutionPastePlan.Prepare(rows, 1, lines, pasteColumns, allocator, confirmed);
+    True(result.Error is null);
+    Equal("L-79", result.Drafts[0].Intermediate);
+    Equal(BottleAssignment.Automatic, result.Drafts[0].IntermediateAssignment);
+    Equal("R-8", result.Drafts[0].Destination);
+    Equal("", rows[1].Intermediate);
+    Equal("", rows[2].Intermediate);
+});
+
+Verify("全批用量按勾选任务合并同一母液并单列二级取液", () =>
+{
+    var excluded = Row(4, "50");
+    excluded.Enabled = false;
+    var result = planner.Create([Row(1, "10", source: "L-2"), Row(2, "200", middle: "L-80"), Row(3, "3"), excluded],
+        clear, calculated: true);
+    True(result.IsComplete);
+    Equal(3, result.Usage.Count);
+    Equal(110m, result.Usage.Single(u => u.Position == "L-2").Volume);
+    Equal(500m, result.Usage.Single(u => u.Position == "L-80").Volume);
+    Equal(3056.7m, result.Previews.Where(p => p.Key.Enabled).Sum(p => p.Value.DiluentVolume));
+});
+
+Verify("批量分配显式提醒跳过已占用位置和超出确认的目标瓶区", () =>
+{
+    var request = new DilutionBatchRequest("样品", 1, 5, "L-1", "R-1", "10", false, false, true);
+    var existing = Row(1, "10", source: "L-70", target: "R-4");
+    var result = batch.Preview(request, [existing], confirmed with { AllocateTarget = true, Target = new("R-1", "R-5", false) });
+    True(result.CanApply);
+    Equal("R-6", result.Rows[^1].Destination);
+    True(result.Notices.Any(n => n.Contains("跳过") && n.Contains("R-4")));
+    True(result.Notices.Any(n => n.Contains("目标瓶区外") && n.Contains("R-6")));
+});
+
 Verify("批量添加先预览，跨盘递增且原序列不被改动", () =>
 {
     var existing = Row(1, "20", source: "R-1", target: "R-5");
@@ -236,6 +335,7 @@ Verify("批量添加先预览，跨盘递增且原序列不被改动", () =>
     Equal("样品01", result.Rows[0].Name);
     Equal("L-80", result.Rows[0].Source);
     Equal("R-2", result.Rows[1].Source);
+    True(result.Notices.Any(n => n.Contains("跨盘")));
     Equal("R-6", result.Rows[1].Destination);
     Equal("L-79", result.Rows[0].Intermediate);
     Equal(3580m, result.DiluentVolume);

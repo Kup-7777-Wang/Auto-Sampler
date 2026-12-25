@@ -1,42 +1,47 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-  <SolidColorBrush x:Key="Navy" Color="#102A40"/>
-  <SolidColorBrush x:Key="NavySelected" Color="#153F4B"/>
-  <SolidColorBrush x:Key="OnNavy" Color="#E2EDF5"/>
-  <SolidColorBrush x:Key="Accent" Color="#20C9AD"/>
-  <SolidColorBrush x:Key="Teal" Color="#008C83"/>
-  <SolidColorBrush x:Key="TealHover" Color="#007A72"/>
-  <SolidColorBrush x:Key="CellFocus" Color="#009688"/>
-  <SolidColorBrush x:Key="Page" Color="#F1F5F9"/>
+  <SolidColorBrush x:Key="CaptionFill" Color="#FFFFFF"/>
+  <SolidColorBrush x:Key="CaptionTitle" Color="#18324E"/>
+  <SolidColorBrush x:Key="SidebarFill" Color="#EAF3FF"/>
+  <SolidColorBrush x:Key="FrameLine" Color="#D6E3F1"/>
+  <SolidColorBrush x:Key="DeviceReadyDot" Color="#10815F"/>
+  <SolidColorBrush x:Key="Navy" Color="#18324E"/>
+  <SolidColorBrush x:Key="NavySelected" Color="#0E478E"/>
+  <SolidColorBrush x:Key="OnNavy" Color="#344F6B"/>
+  <SolidColorBrush x:Key="Accent" Color="#1663BF"/>
+  <SolidColorBrush x:Key="Teal" Color="#1663BF"/>
+  <SolidColorBrush x:Key="TealHover" Color="#104C9B"/>
+  <SolidColorBrush x:Key="CellFocus" Color="#1663BF"/>
+  <SolidColorBrush x:Key="Page" Color="#F2F6FC"/>
   <SolidColorBrush x:Key="Surface" Color="#FFFFFF"/>
-  <SolidColorBrush x:Key="HeaderFill" Color="#E8EFF6"/>
-  <SolidColorBrush x:Key="Alternate" Color="#F7F9FC"/>
-  <SolidColorBrush x:Key="HoverFill" Color="#EDF8F6"/>
-  <SolidColorBrush x:Key="SelectedFill" Color="#DDF4F0"/>
-  <SolidColorBrush x:Key="Line" Color="#DCE5ED"/>
-  <SolidColorBrush x:Key="TextMain" Color="#1E3448"/>
-  <SolidColorBrush x:Key="Muted" Color="#64788B"/>
+  <SolidColorBrush x:Key="HeaderFill" Color="#E3EEFC"/>
+  <SolidColorBrush x:Key="Alternate" Color="#F7FAFF"/>
+  <SolidColorBrush x:Key="HoverFill" Color="#ECF5FF"/>
+  <SolidColorBrush x:Key="SelectedFill" Color="#D6E9FF"/>
+  <SolidColorBrush x:Key="Line" Color="#D6E3F1"/>
+  <SolidColorBrush x:Key="TextMain" Color="#18324E"/>
+  <SolidColorBrush x:Key="Muted" Color="#49647F"/>
   <SolidColorBrush x:Key="Warning" Color="#973E15"/>
   <SolidColorBrush x:Key="Danger" Color="#DC3545"/>
   <SolidColorBrush x:Key="DangerLine" Color="#E8A7AE"/>
   <SolidColorBrush x:Key="DangerHover" Color="#FFF1F2"/>
-  <SolidColorBrush x:Key="DisabledFill" Color="#EEF2F5"/>
-  <SolidColorBrush x:Key="DisabledText" Color="#A5ADB7"/>
-  <SolidColorBrush x:Key="ToolbarText" Color="#405971"/>
-  <SolidColorBrush x:Key="NavyHover" Color="#183B52"/>
-  <SolidColorBrush x:Key="ToolbarPressed" Color="#CFEBE6"/>
-  <SolidColorBrush x:Key="FooterFill" Color="#ECF2F7"/>
-  <SolidColorBrush x:Key="DeviceBadgeFill" Color="#1A4651"/>
-  <SolidColorBrush x:Key="DeviceBadgeText" Color="#BDEBE4"/>
-  <SolidColorBrush x:Key="TealIcon" Color="#22D3B6"/>
-  <SolidColorBrush x:Key="ChartText" Color="#102333"/>
-  <SolidColorBrush x:Key="ProgressTrack" Color="#E6EDF3"/>
-  <SolidColorBrush x:Key="ProgressFill" Color="#009B8E"/>
-  <SolidColorBrush x:Key="ScrollThumb" Color="#B5C4D1"/>
-  <SolidColorBrush x:Key="ScrollHover" Color="#899EAF"/>
-  <SolidColorBrush x:Key="TrayBoard" Color="#F4F7FB"/>
+  <SolidColorBrush x:Key="DisabledFill" Color="#EFF3F8"/>
+  <SolidColorBrush x:Key="DisabledText" Color="#748397"/>
+  <SolidColorBrush x:Key="ToolbarText" Color="#344F6B"/>
+  <SolidColorBrush x:Key="NavyHover" Color="#D7E9FF"/>
+  <SolidColorBrush x:Key="ToolbarPressed" Color="#C6DFFF"/>
+  <SolidColorBrush x:Key="FooterFill" Color="#EAF3FF"/>
+  <SolidColorBrush x:Key="DeviceBadgeFill" Color="#ECF3FC"/>
+  <SolidColorBrush x:Key="DeviceBadgeText" Color="#344F6B"/>
+  <SolidColorBrush x:Key="TealIcon" Color="#FFFFFF"/>
+  <SolidColorBrush x:Key="ChartText" Color="#18324E"/>
+  <SolidColorBrush x:Key="ProgressTrack" Color="#EAF1FA"/>
+  <SolidColorBrush x:Key="ProgressFill" Color="#9FCAFF"/>
+  <SolidColorBrush x:Key="ScrollThumb" Color="#B5C9E0"/>
+  <SolidColorBrush x:Key="ScrollHover" Color="#849FBE"/>
+  <SolidColorBrush x:Key="TrayBoard" Color="#F4F8FE"/>
   <SolidColorBrush x:Key="TrayUnassigned" Color="#FFFFFF"/>
-  <SolidColorBrush x:Key="TrayWellLine" Color="#C6D3DF"/>
+  <SolidColorBrush x:Key="TrayWellLine" Color="#C0D1E6"/>
   <SolidColorBrush x:Key="TraySample" Color="#DBEAFE"/>
   <SolidColorBrush x:Key="TraySampleLine" Color="#93B9E8"/>
   <SolidColorBrush x:Key="TraySampleText" Color="#24588E"/>
@@ -50,7 +55,7 @@
   <SolidColorBrush x:Key="TrayTargetLine" Color="#489E8B"/>
   <SolidColorBrush x:Key="TrayMultiple" Color="#DCE3EC"/>
   <SolidColorBrush x:Key="TrayMultipleLine" Color="#70869C"/>
-  <SolidColorBrush x:Key="TraySelected" Color="#008C83"/>
+  <SolidColorBrush x:Key="TraySelected" Color="#104C9B"/>
   <SolidColorBrush x:Key="TrayRunning" Color="#F59E0B"/>
   <SolidColorBrush x:Key="TrayRunningLine" Color="#E38A00"/>
   <SolidColorBrush x:Key="TrayComplete" Color="#D1FAE5"/>
@@ -71,18 +76,18 @@
   <SolidColorBrush x:Key="StateSkippedText" Color="#64748B"/>
   <SolidColorBrush x:Key="StateErrorFill" Color="#FEE2E2"/>
   <SolidColorBrush x:Key="StateErrorText" Color="#B91C1C"/>
-  <SolidColorBrush x:Key="SidebarSelected" Color="#164858"/>
-  <SolidColorBrush x:Key="SidebarIndicator" Color="#00D6B4"/>
-  <SolidColorBrush x:Key="SidebarGlyph" Color="#DCE9F1"/>
-  <SolidColorBrush x:Key="SidebarText" Color="#EAF2F7"/>
-  <SolidColorBrush x:Key="SidebarPressed" Color="#26000000"/>
-  <SolidColorBrush x:Key="DialogOutline" Color="#B8C9DA"/>
-  <SolidColorBrush x:Key="DialogHeaderFill" Color="#F1F6FB"/>
-  <SolidColorBrush x:Key="DialogFooterFill" Color="#F3F7FB"/>
-  <SolidColorBrush x:Key="NumericFocus" Color="#00AD98"/>
-  <SolidColorBrush x:Key="DialogCancelOutline" Color="#AFC3D6"/>
-  <SolidColorBrush x:Key="DialogCancelHover" Color="#EDF3F8"/>
-  <SolidColorBrush x:Key="DialogCancelPressed" Color="#DFE9F2"/>
-  <SolidColorBrush x:Key="DialogPrimaryHover" Color="#008579"/>
-  <SolidColorBrush x:Key="DialogPrimaryPressed" Color="#00776C"/>
+  <SolidColorBrush x:Key="SidebarSelected" Color="#1663BF"/>
+  <SolidColorBrush x:Key="SidebarIndicator" Color="#104C9B"/>
+  <SolidColorBrush x:Key="SidebarGlyph" Color="#49647F"/>
+  <SolidColorBrush x:Key="SidebarText" Color="#344F6B"/>
+  <SolidColorBrush x:Key="SidebarPressed" Color="#160E478E"/>
+  <SolidColorBrush x:Key="DialogOutline" Color="#B8CDE5"/>
+  <SolidColorBrush x:Key="DialogHeaderFill" Color="#EAF3FF"/>
+  <SolidColorBrush x:Key="DialogFooterFill" Color="#F4F8FE"/>
+  <SolidColorBrush x:Key="NumericFocus" Color="#1663BF"/>
+  <SolidColorBrush x:Key="DialogCancelOutline" Color="#AFC5DD"/>
+  <SolidColorBrush x:Key="DialogCancelHover" Color="#ECF5FF"/>
+  <SolidColorBrush x:Key="DialogCancelPressed" Color="#D6E9FF"/>
+  <SolidColorBrush x:Key="DialogPrimaryHover" Color="#104C9B"/>
+  <SolidColorBrush x:Key="DialogPrimaryPressed" Color="#0E478E"/>
 </ResourceDictionary>

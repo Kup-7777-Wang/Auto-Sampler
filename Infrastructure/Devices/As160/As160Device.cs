@@ -91,12 +91,18 @@ internal sealed partial class As160Device(string port, IAs160Transport transport
         }
     }
 
-    public string? StartProblem()
+    public string? StartProblem() => StartProblemCore() ?? (PendingParameterReview is { } review
+        ? $"「{review.Parameter.Label}」尚未核对，请在设备调试中重新读取并确认。"
+        : null);
+
+    private string? StartProblemCore()
     {
         if (ConnectionError is { } failure)
             return failure;
         if (NeedsRecovery)
             return "上一条设备动作尚未确认结束，请先执行停止并等待恢复。";
+        if (ParameterSavePending)
+            return "设备参数保存结果尚未确认，请等待设备应答并重新读取。";
         if (QueryVersion is null)
             return "请在「连接设备」中完成仪器连接。";
         return FreshStatus is { State: As160State.Idle } ? null :

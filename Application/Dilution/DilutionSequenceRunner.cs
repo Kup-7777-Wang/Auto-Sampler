@@ -16,7 +16,8 @@ internal sealed class DilutionSequenceRunner(IDilutionDevice device)
     }
 
     public async Task RunAsync(IReadOnlyList<DilutionJob> jobs, CancellationToken token,
-        Action<DilutionJob, DilutionStep> startStep, CancellationToken shutdown = default)
+        Action<DilutionJob, DilutionStep> startStep, CancellationToken shutdown = default,
+        Action<DilutionJob, DilutionStep>? confirmStep = null)
     {
         try
         {
@@ -28,6 +29,7 @@ internal sealed class DilutionSequenceRunner(IDilutionDevice device)
                     startStep(job, step);
                     job.Row.Status = "运行中";
                     await device.DiluteAsync(step, token);
+                    confirmStep?.Invoke(job, step);
                     token.ThrowIfCancellationRequested();
                 }
                 job.Row.Status = "已完成";

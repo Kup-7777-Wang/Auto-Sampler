@@ -46,7 +46,10 @@ public sealed class DilutionRow : SequenceRow
     public BottleAssignment DestinationAssignment { get => _destinationAssignment; set => Set(ref _destinationAssignment, value); }
 
     [JsonIgnore]
-    public DilutionConfiguration Configuration { get => _configuration; set => Set(ref _configuration, value); }
+    public DilutionConfiguration Configuration { get => _configuration; set { if (Set(ref _configuration, value)) Notify(nameof(DisplayStatus)); } }
+
+    [JsonIgnore]
+    public override string DisplayStatus => Status == "待处理" ? Configuration.Status : Status;
 
     internal DilutionRow CopyConfiguration() => new()
     {
