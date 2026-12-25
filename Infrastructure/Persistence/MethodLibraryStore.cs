@@ -74,15 +74,7 @@ public sealed class MethodLibraryStore(string directoryPath, string profileId)
 
     public static void Validate(InjectorMethod method)
     {
-        if (method.Id == Guid.Empty || string.IsNullOrWhiteSpace(method.Name))
-            throw new InvalidDataException("请填写方法名称。");
-        if (!Enum.IsDefined(method.Wash) || !Enum.IsDefined(method.Injection))
-            throw new InvalidDataException("洗针模式或进样模式无效。");
-        if (method.WashVolume < 0)
-            throw new InvalidDataException("清洗体积须为大于或等于 0 的数值。");
-        if (method.Injection == InjectionMode.FullLoop && (method.ExcessVolume is null or < 0))
-            throw new InvalidDataException("满环模式下，过量体积须为大于或等于 0 的数值。");
-        if (method.Injection != InjectionMode.FullLoop && method.ExcessVolume is not null)
-            throw new InvalidDataException("过量体积仅用于满环模式。");
+        if (method.FindValidationError() is { } error)
+            throw new InvalidDataException(error);
     }
 }

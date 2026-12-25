@@ -14,10 +14,11 @@ namespace Autosampler.Presentation.Controls;
 
 internal static class SequenceGridEditing
 {
-    public static void Commit(DataGrid grid)
+    public static bool Commit(DataGrid grid)
     {
-        grid.CommitEdit(DataGridEditingUnit.Cell, true);
-        grid.CommitEdit(DataGridEditingUnit.Row, true);
+        var cellCommitted = grid.CommitEdit(DataGridEditingUnit.Cell, true);
+        var rowCommitted = grid.CommitEdit(DataGridEditingUnit.Row, true);
+        return cellCommitted && rowCommitted;
     }
 
     public static void SelectContextTarget(DataGrid grid, DependencyObject? source)
@@ -41,7 +42,7 @@ internal static class SequenceGridEditing
         grid.CurrentCell = target;
     }
 
-    private static DataGridCell? FindCell(DataGrid grid, DependencyObject? source)
+    public static DataGridCell? FindCell(DataGrid grid, DependencyObject? source)
     {
         while (source is not null && source != grid)
         {
@@ -73,11 +74,21 @@ internal static class SequenceGridEditing
             attach(row);
         }
         Renumber(rows);
+        FocusSampleName(grid, first);
+    }
+
+    public static void FocusSampleName(DataGrid grid, SequenceRow row)
+    {
         var column = grid.Columns.First(item => (item as DataGridBoundColumn)?.Binding is Binding binding
             && binding.Path.Path == nameof(SequenceRow.Name));
-        grid.ScrollIntoView(first, column);
+        SelectCell(grid, row, column);
+    }
+
+    public static void SelectCell(DataGrid grid, SequenceRow row, DataGridColumn column)
+    {
+        grid.ScrollIntoView(row, column);
         grid.SelectedCells.Clear();
-        grid.CurrentCell = new DataGridCellInfo(first, column);
+        grid.CurrentCell = new DataGridCellInfo(row, column);
         grid.SelectedCells.Add(grid.CurrentCell);
         grid.Focus();
     }
@@ -95,13 +106,21 @@ internal static class SequenceGridEditing
         return selected.Length;
     }
 
-    public static int Fill<T>(DataGrid grid, IList<T> rows, InstrumentProfile profile, bool series)
+    public static bool SupportsSeriesFill(DataGridColumn column) =>
+        !column.IsReadOnly && column.SortMemberPath != nameof(InjectionRow.Method);
+
+    public static int Fill<T>(DataGrid grid, IList<T> rows, InstrumentProfile profile, bool series,
+        Func<T, PropertyDescriptor, object?, bool>? apply = null)
         where T : SequenceRow
     {
         Commit(grid);
         var updates = new List<(T Row, PropertyDescriptor Field, object? Value)>();
-        foreach (var group in grid.SelectedCells.Where(cell => cell.Item is T && !cell.Column.IsReadOnly)
-                     .GroupBy(cell => cell.Column))
+        var groups = grid.SelectedCells.Where(cell => cell.Item is T && !cell.Column.IsReadOnly
+            && (!series || SupportsSeriesFill(cell.Column)))
+            .GroupBy(cell => cell.Column);
+        if (apply is not null)
+            groups = groups.OrderBy(group => group.Key.DisplayIndex);
+        foreach (var group in groups)
         {
             var column = group.Key;
             var fieldName = column is DataGridBoundColumn bound && bound.Binding is Binding binding
@@ -120,9 +139,18 @@ internal static class SequenceGridEditing
                 updates.Add((rows[indexes[offset]], field, value));
             }
         }
+        var count = 0;
         foreach (var (row, field, value) in updates)
-            field.SetValue(row, value);
-        return updates.Count;
+        {
+            if (apply is null)
+            {
+                field.SetValue(row, value);
+                count++;
+            }
+            else if (apply(row, field, value))
+                count++;
+        }
+        return count;
     }
 
     private static string Increment(string field, string? value, int offset, InstrumentProfile profile)
@@ -153,34 +181,16 @@ internal static class SequenceGridEditing
         throw new InvalidOperationException("请选择瓶位、数字或以数字结尾的样品名称。");
     }
 
-    public static int PromptCount(Window owner)
+    public static int PromptCount(Window owner, DataGrid grid)
     {
-        var panel = new StackPanel { Margin = new Thickness(18) };
-        var input = new TextBox { Text = "5", Height = 32, Margin = new Thickness(0, 6, 0, 10) };
-        var error = new TextBlock { Foreground = System.Windows.Media.Brushes.Firebrick };
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
-        var insert = new Button { Content = "插入", IsDefault = true };
-        buttons.Children.Add(insert);
-        buttons.Children.Add(new Button { Content = "取消", IsCancel = true });
-        panel.Children.Add(new Label { Content = "插入行数", Target = input });
-        panel.Children.Add(input);
-        panel.Children.Add(error);
-        panel.Children.Add(buttons);
-        var dialog = new Window
-        {
-            Title = "插入多行", Owner = owner, Content = panel, Width = 285,
-            SizeToContent = SizeToContent.Height, WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false, FontFamily = owner.FontFamily
-        };
-        var count = 0;
-        insert.Click += (_, _) =>
-        {
-            if (int.TryParse(input.Text, out count) && count > 0)
-                dialog.DialogResult = true;
-            else
-                error.Text = "请输入大于 0 的整数。";
-        };
-        dialog.Loaded += (_, _) => { input.Focus(); input.SelectAll(); };
-        return dialog.ShowDialog() == true ? count : 0;
+        var count = InsertRowsDialog.Prompt(owner);
+        if (count == 0)
+            grid.Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Input, (Action)(() =>
+            {
+                if (grid.IsVisible && grid.IsEnabled)
+                    grid.Focus();
+            }));
+        return count;
     }
+
 }

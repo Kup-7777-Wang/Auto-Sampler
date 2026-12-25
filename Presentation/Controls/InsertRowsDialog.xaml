@@ -1,0 +1,95 @@
+<UserControl x:Class="Autosampler.Presentation.Controls.InsertRowsDialog"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <UserControl.Resources>
+    <Style x:Key="NumericStepButton" TargetType="Button">
+      <Setter Property="Focusable" Value="False"/>
+      <Setter Property="IsTabStop" Value="False"/>
+      <Setter Property="Foreground" Value="{DynamicResource ToolbarText}"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border Background="{TemplateBinding Background}">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+      <Style.Triggers>
+        <Trigger Property="IsMouseOver" Value="True">
+          <Setter Property="Background" Value="{DynamicResource HoverFill}"/>
+          <Setter Property="Foreground" Value="{DynamicResource Teal}"/>
+        </Trigger>
+        <Trigger Property="IsPressed" Value="True">
+          <Setter Property="Background" Value="{DynamicResource ToolbarPressed}"/>
+        </Trigger>
+        <Trigger Property="IsEnabled" Value="False">
+          <Setter Property="Foreground" Value="{DynamicResource DisabledText}"/>
+          <Setter Property="Cursor" Value="Arrow"/>
+        </Trigger>
+      </Style.Triggers>
+    </Style>
+  </UserControl.Resources>
+  <Grid Margin="0,20">
+    <Grid.ColumnDefinitions>
+      <ColumnDefinition Width="Auto"/>
+      <ColumnDefinition Width="*"/>
+      <ColumnDefinition Width="Auto"/>
+    </Grid.ColumnDefinitions>
+    <Grid.RowDefinitions><RowDefinition Height="40"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+    <Label Content="插入行数" Target="{Binding ElementName=NumberInput}" FontSize="15" Padding="0"
+           VerticalAlignment="Center" Margin="0,0,16,0"/>
+    <Grid x:Name="NumericEntry" Grid.Column="1" Width="208" HorizontalAlignment="Left">
+      <Border Background="{DynamicResource Surface}" CornerRadius="6" Padding="1">
+        <Grid>
+          <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="27"/></Grid.ColumnDefinitions>
+          <TextBox x:Name="NumberInput" BorderThickness="0" Background="Transparent" Padding="4,0"
+                   FontFamily="Segoe UI" FontSize="18" TextAlignment="Center"
+                   VerticalContentAlignment="Center" FocusVisualStyle="{x:Null}"
+                   AutomationProperties.Name="插入行数" TextChanged="InputChanged" PreviewKeyDown="InputKeyDown"/>
+          <Border Grid.Column="1" BorderBrush="{DynamicResource Line}" BorderThickness="1,0,0,0">
+            <Grid>
+              <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+              <Button x:Name="StepUpButton" Style="{StaticResource NumericStepButton}" Click="StepUp"
+                      AutomationProperties.Name="增加一行" ToolTip="增加一行（↑）">
+                <Path Style="{StaticResource VectorStroke}" Data="M 1,6 L 5,2 L 9,6" Width="9" Height="5"
+                      Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+              </Button>
+              <Border Grid.Row="1" BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0">
+                <Button x:Name="StepDownButton" Style="{StaticResource NumericStepButton}" Click="StepDown"
+                        AutomationProperties.Name="减少一行" ToolTip="减少一行（↓）">
+                  <Path Style="{StaticResource VectorStroke}" Data="M 1,2 L 5,6 L 9,2" Width="9" Height="5"
+                        Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+                </Button>
+              </Border>
+            </Grid>
+          </Border>
+        </Grid>
+      </Border>
+      <Border CornerRadius="6" IsHitTestVisible="False">
+        <Border.Style>
+          <Style TargetType="Border">
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource DialogOutline}"/>
+            <Style.Triggers>
+              <DataTrigger Binding="{Binding IsKeyboardFocusWithin, ElementName=NumericEntry}" Value="True">
+                <Setter Property="BorderThickness" Value="2"/>
+                <Setter Property="BorderBrush" Value="{DynamicResource NumericFocus}"/>
+              </DataTrigger>
+              <DataTrigger Binding="{Binding Tag, ElementName=NumericEntry}" Value="True">
+                <Setter Property="BorderThickness" Value="2"/>
+                <Setter Property="BorderBrush" Value="{DynamicResource Danger}"/>
+              </DataTrigger>
+            </Style.Triggers>
+          </Style>
+        </Border.Style>
+      </Border>
+    </Grid>
+    <TextBlock Grid.Column="2" Text="行" FontSize="15" Margin="14,0,0,0" VerticalAlignment="Center"/>
+    <TextBlock x:Name="InputError" Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2"
+               Margin="0,8,0,0" Foreground="{DynamicResource Danger}" FontSize="13" TextWrapping="Wrap"
+               AutomationProperties.LiveSetting="Polite" Visibility="Collapsed"/>
+  </Grid>
+</UserControl>

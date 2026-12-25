@@ -22,32 +22,38 @@ using Microsoft.Win32;
 
 namespace Autosampler.Presentation.Views;
 
-public partial class MainWindow : Window
+public partial class MainWindow : Window, INotifyPropertyChanged
 {
     private readonly InstrumentProfile Profile;
     private const string InjectionKind = "injection-sequence";
     private const int InjectionFileSchema = 2;
     private const string DilutionKind = "dilution-sequence";
     private readonly DilutionPlanner _dilutionPlanner;
-    private readonly InjectionSequenceRunner _sequenceRunner;
+    public event PropertyChangedEventHandler? PropertyChanged;
     private readonly MethodLibraryStore _methodLibrary;
     private readonly Dictionary<InjectorMethod, HashSet<string>> _methodFiles = new(ReferenceEqualityComparer.Instance);
-    private readonly GridLength _injectionMapHeight;
-    private readonly GridLength _dilutionDetailsHeight;
+    private GridLength _injectionMapWidth;
+    private GridLength _dilutionDetailsWidth;
+    private readonly double _injectionMapMinWidth;
+    private readonly double _dilutionDetailsMinWidth;
     private string? _injectionPath;
     private string? _dilutionPath;
     private bool _injectionDirty;
+    private bool _showInjectionValidation;
     private bool _dilutionDirty;
-    private bool _hasDilutionPreview;
     private CancellationTokenSource? _running;
     private readonly HashSet<SampleTrayView> _pendingTrayRefresh = [];
+    private readonly Dictionary<DataGrid, DataGridCellInfo> _positionTargets = [];
+    private DataGrid? _navigatingTrayGrid;
 
     public ObservableCollection<InjectionRow> Injections { get; } = [];
     public ObservableCollection<DilutionRow> Dilutions { get; } = [];
     public ObservableCollection<InjectorMethod> Methods { get; } = [];
     public string MethodDirectory => _methodLibrary.DirectoryPath;
-    public IReadOnlyList<string> Positions => Profile.Positions;
-    public string InstrumentDescription => $"{Profile.Name}   |   {string.Join("  /  ", Profile.Trays.Select(tray => $"{tray.Label}-1–{tray.Label}-{tray.Positions}"))}";
+    public string DeviceModeText => _useAs160 && _as160Device is { } device
+        ? $"实机 · {device.Port}" : UsesSimulation ? "模拟设备" : "设备状态未知";
+    public string TrayStatusText => string.Join("  /  ", Profile.Trays.Select(tray =>
+        $"{(tray.Label == "L" ? "左盘" : tray.Label == "R" ? "右盘" : tray.Label)} {tray.Positions} 位")) + $"    ·    {DeviceModeText}";
 
     public MainWindow() : this(InstrumentProfile.Ic160, new SimulatedInjectionDevice()) { }
 
@@ -58,11 +64,16 @@ public partial class MainWindow : Window
     {
         Profile = profile;
         _dilutionPlanner = new(profile);
-        _sequenceRunner = new(device);
+        _dilutionBottles = new(profile);
+        _dilutionBatchBuilder = new(profile);
+        _dilutionSettings = DilutionAllocationSettings.Default(profile);
+        _defaultInjectionDevice = device;
         _methodLibrary = methodLibrary;
         InitializeComponent();
-        _injectionMapHeight = InjectionMapRow.Height;
-        _dilutionDetailsHeight = DilutionDetailsRow.Height;
+        _injectionMapWidth = InjectionMapColumn.Width;
+        _dilutionDetailsWidth = DilutionDetailsColumn.Width;
+        _injectionMapMinWidth = InjectionMapColumn.MinWidth;
+        _dilutionDetailsMinWidth = DilutionDetailsColumn.MinWidth;
         DataContext = this;
         Injections.CollectionChanged += (_, _) => QueueTrayRefresh(InjectionTrayMap);
         Dilutions.CollectionChanged += (_, _) => QueueTrayRefresh(DilutionTrayMap);
@@ -78,6 +89,8 @@ public partial class MainWindow : Window
         ResetMethodEditor();
         ResetDilutionPreview();
         UpdateFileNames();
+        UpdateSequenceSummary(TrayViewMode.Injection);
+        UpdateSequenceSummary(TrayViewMode.Dilution);
         LoadMethodLibrary();
     }
 
@@ -92,60 +105,77 @@ public partial class MainWindow : Window
     private static string Label(string? path, bool dirty) =>
         $"{(path is null ? "未命名" : Path.GetFileName(path))}{(dirty ? " *" : "")}";
 
-    private void Attach(SequenceRow row) => row.PropertyChanged += RowChanged;
-    private void Detach(SequenceRow row) => row.PropertyChanged -= RowChanged;
+    private void Attach(SequenceRow row)
+    {
+        row.PropertyChanged += RowChanged;
+        if (row is InjectionRow injection)
+            RefreshInjectionValidation(injection);
+    }
+
+    private void Detach(SequenceRow row)
+    {
+        row.PropertyChanged -= RowChanged;
+        if (row is InjectionRow injection)
+            UpdateInjectionErrorMarks(injection, []);
+    }
 
     private void RowChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is nameof(SequenceRow.Number) or nameof(SequenceRow.Status) or
-            nameof(InjectionRow.Progress) or nameof(InjectionRow.TimeProgress))
+        if (e.PropertyName == nameof(SequenceRow.Status) && sender is InjectionRow injection)
+        {
+            UpdateInjectionExecution(injection);
             return;
-        MarkChanged(sender is InjectionRow);
+        }
+        if (e.PropertyName is nameof(SequenceRow.Number) or nameof(SequenceRow.Status) or
+            nameof(InjectionRow.Progress) or nameof(InjectionRow.TimeProgress) or
+            nameof(InjectionRow.ValidationMessages) or nameof(DilutionRow.Configuration))
+            return;
+        if (sender is InjectionRow changedInjection && e.PropertyName is nameof(InjectionRow.Enabled) or
+            nameof(InjectionRow.Volume) or nameof(InjectionRow.Position) or nameof(InjectionRow.Method) or
+            nameof(InjectionRow.AcquisitionTime))
+            RefreshInjectionValidation(changedInjection);
+        var allocateFor = sender is DilutionRow row && e.PropertyName is
+            nameof(DilutionRow.Factor) or nameof(DilutionRow.Source) or nameof(DilutionRow.Intermediate) or
+            nameof(DilutionRow.Destination) ? row : null;
+        MarkChanged(sender is InjectionRow, allocateFor);
     }
 
-    private void MarkChanged(bool injection)
+    private void MarkChanged(bool injection, DilutionRow? allocateFor = null)
     {
         if (injection)
             _injectionDirty = true;
         else
         {
             _dilutionDirty = true;
-            if (_hasDilutionPreview)
-                ResetDilutionPreview();
+            _dilutionCalculated = false;
+            QueueDilutionUpdate(allocateFor);
         }
         UpdateFileNames();
         QueueTrayRefresh(injection ? InjectionTrayMap : DilutionTrayMap);
     }
 
-    private void ResetDilutionPreview()
-    {
-        _hasDilutionPreview = false;
-        StepsGrid.ItemsSource = null;
-        UsageGrid.ItemsSource = null;
-        foreach (var row in Dilutions)
-            row.Status = "待处理";
-        DilutionNote.Foreground = (System.Windows.Media.Brush)FindResource("Muted");
-        DilutionNote.Text = $"定容 {Profile.FillVolume:0} µL · 每瓶可用母液 {Profile.SourceCapacity:0} µL · 超过 {Profile.MaxStageFactor:0} 倍时指定中间瓶位。右键表格可编辑序列。";
-    }
-
     private void NewInjection(object sender, RoutedEventArgs e)
     {
         if (!CanReplace(injection: true)) return;
-        Replace(Injections, []);
+        var row = new InjectionRow();
+        Replace(Injections, [row]);
         _injectionPath = null;
         _injectionDirty = false;
         UpdateFileNames();
+        SequenceGridEditing.FocusSampleName(InjectionGrid, row);
         StatusLine.Text = "已新建进样序列。";
     }
 
     private void NewDilution(object sender, RoutedEventArgs e)
     {
         if (!CanReplace(injection: false)) return;
-        Replace(Dilutions, []);
+        var row = new DilutionRow();
+        Replace(Dilutions, [row]);
         _dilutionPath = null;
         _dilutionDirty = false;
         UpdateFileNames();
         ResetDilutionPreview();
+        SequenceGridEditing.FocusSampleName(DilutionGrid, row);
         StatusLine.Text = "已新建稀释序列。";
     }
 
@@ -166,6 +196,8 @@ public partial class MainWindow : Window
 
     private void Replace<T>(ObservableCollection<T> target, IEnumerable<T> rows) where T : SequenceRow
     {
+        if (ReferenceEquals(target, Injections))
+            _showInjectionValidation = false;
         foreach (var row in target)
             Detach(row);
         target.Clear();
@@ -210,6 +242,7 @@ public partial class MainWindow : Window
         {
             var rows = JsonWorkspaceStore.Read<DilutionRow[]>(path, DilutionKind, Profile.Id);
             VerifyRows(rows);
+            _dilutionBottles.ClearUnusedIntermediates(rows);
             Replace(Dilutions, rows);
             _dilutionPath = path;
             _dilutionDirty = false;
@@ -248,6 +281,7 @@ public partial class MainWindow : Window
             }
             else
             {
+                RefreshDilution();
                 JsonWorkspaceStore.Write(path, DilutionKind, Profile.Id, Dilutions);
                 _dilutionPath = path;
                 _dilutionDirty = false;
@@ -300,7 +334,19 @@ public partial class MainWindow : Window
     private void SelectSequenceContextTarget(object sender, MouseButtonEventArgs e)
     {
         if (sender is DataGrid { IsReadOnly: false } grid)
+        {
             SequenceGridEditing.SelectContextTarget(grid, e.OriginalSource as DependencyObject);
+            RememberPositionTarget(grid, grid.CurrentCell);
+        }
+    }
+
+    private void SequenceCellLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is not DataGrid { IsReadOnly: false } grid ||
+            SequenceGridEditing.FindCell(grid, e.OriginalSource as DependencyObject) is not { } cell)
+            return;
+
+        RememberPositionTarget(grid, new DataGridCellInfo(cell));
     }
 
     private void PrepareSequenceContextMenu(object sender, ContextMenuEventArgs e)
@@ -312,16 +358,18 @@ public partial class MainWindow : Window
         }
 
         var selected = grid.SelectedCells;
-        var canFill = selected.Where(cell => !cell.Column.IsReadOnly)
-            .GroupBy(cell => cell.Column).Any(cells => cells.Count() > 1);
+        var fillColumns = selected.Where(cell => !cell.Column.IsReadOnly)
+            .GroupBy(cell => cell.Column).Where(cells => cells.Count() > 1)
+            .Select(cells => cells.Key).ToArray();
         var canPick = grid.CurrentCell.Item is InjectionRow ||
-            (grid.CurrentCell.Item is DilutionRow && grid.CurrentCell.Column?.SortMemberPath is
-                nameof(DilutionRow.Source) or nameof(DilutionRow.Intermediate) or nameof(DilutionRow.Destination));
+            (ReferenceEquals(grid, DilutionGrid) && GetDilutionPositionTarget(grid.CurrentCell) is not null);
         foreach (var item in menu.Items.OfType<MenuItem>())
         {
             item.IsEnabled = item.Tag switch
             {
-                "Fill" => canFill,
+                "Fill" => fillColumns.Length > 0,
+                "Series" => grid.CurrentCell.Column is { } column && SequenceGridEditing.SupportsSeriesFill(column)
+                    && fillColumns.Any(SequenceGridEditing.SupportsSeriesFill),
                 "Position" => canPick,
                 "Selection" => selected.Count > 0,
                 _ => true
@@ -331,8 +379,8 @@ public partial class MainWindow : Window
 
     private void InsertInjection(object sender, RoutedEventArgs e) => Insert(InjectionGrid, Injections, 1, true);
     private void InsertDilution(object sender, RoutedEventArgs e) => Insert(DilutionGrid, Dilutions, 1, false);
-    private void InsertMultipleInjection(object sender, RoutedEventArgs e) => Insert(InjectionGrid, Injections, SequenceGridEditing.PromptCount(this), true);
-    private void InsertMultipleDilution(object sender, RoutedEventArgs e) => Insert(DilutionGrid, Dilutions, SequenceGridEditing.PromptCount(this), false);
+    private void InsertMultipleInjection(object sender, RoutedEventArgs e) => Insert(InjectionGrid, Injections, SequenceGridEditing.PromptCount(this, InjectionGrid), true);
+    private void InsertMultipleDilution(object sender, RoutedEventArgs e) => Insert(DilutionGrid, Dilutions, SequenceGridEditing.PromptCount(this, DilutionGrid), false);
 
     private void Insert<T>(DataGrid grid, ObservableCollection<T> rows, int count, bool injection)
         where T : SequenceRow, new()
@@ -362,7 +410,8 @@ public partial class MainWindow : Window
     {
         try
         {
-            var count = SequenceGridEditing.Fill(grid, rows, Profile, series);
+            var count = SequenceGridEditing.Fill(grid, rows, Profile, series, ReferenceEquals(grid, DilutionGrid)
+                ? ApplyDilutionFill : null);
             StatusLine.Text = count == 0 ? "请选择起始单元格和下方的目标单元格。" : $"已填充 {count} 个单元格。";
         }
         catch (Exception error) when (error is InvalidOperationException or OverflowException)
@@ -379,15 +428,30 @@ public partial class MainWindow : Window
 
     private void QueueTrayRefresh(SampleTrayView map)
     {
-        if (!map.IsVisible || !_pendingTrayRefresh.Add(map))
+        if (!_pendingTrayRefresh.Add(map))
             return;
 
         Dispatcher.BeginInvoke(DispatcherPriority.Background, (Action)(() =>
         {
             _pendingTrayRefresh.Remove(map);
+            UpdateSequenceSummary(map.Mode);
             if (map.IsVisible)
                 RefreshTrayMap(map);
         }));
+    }
+
+    private void UpdateSequenceSummary(TrayViewMode mode)
+    {
+        if (mode == TrayViewMode.Dilution)
+        {
+            var checkedCount = Dilutions.Count(row => row.Enabled);
+            DilutionGrid.Tag = CheckState(Dilutions.Count, checkedCount);
+        }
+        else
+            InjectionGrid.Tag = CheckState(Injections.Count, Injections.Count(row => row.Enabled));
+        UpdateWorkbenchStatus();
+
+        static bool? CheckState(int count, int enabled) => enabled == 0 ? false : enabled == count ? true : null;
     }
 
     private void RefreshTrayMap(SampleTrayView map)
@@ -395,6 +459,8 @@ public partial class MainWindow : Window
         map.SetLayout(Profile, GetTrayReferences(map.Mode), map.SelectedPosition);
         if (map.Mode != TrayViewMode.Overview)
             FocusMappedRow(map.Mode == TrayViewMode.Injection ? InjectionGrid : DilutionGrid, map);
+        if (map.Mode == TrayViewMode.Dilution)
+            RefreshDilutionTraySelection();
     }
 
     private IEnumerable<TrayReference> GetTrayReferences(TrayViewMode mode = TrayViewMode.Overview) => mode switch
@@ -410,7 +476,7 @@ public partial class MainWindow : Window
         DilutionRow dilution =>
         [
             new(dilution.Source, TrayRole.Source, dilution),
-            new(dilution.Intermediate, TrayRole.Intermediate, dilution),
+            new(dilution.Configuration.CanEditIntermediate ? dilution.Intermediate : "", TrayRole.Intermediate, dilution),
             new(dilution.Destination, TrayRole.Target, dilution)
         ],
         _ => []
@@ -429,15 +495,24 @@ public partial class MainWindow : Window
     {
         if (sender is DataGrid grid)
         {
+            if (!ReferenceEquals(_navigatingTrayGrid, grid) && grid.IsKeyboardFocusWithin && grid.CurrentCell.IsValid)
+                RememberPositionTarget(grid, grid.CurrentCell);
+            SequenceTableView.SetViewedRow(grid, SequenceTableView.ViewedCell(grid).Item as SequenceRow);
             var map = ReferenceEquals(grid, InjectionGrid) ? InjectionTrayMap : DilutionTrayMap;
             if (map is { IsVisible: true })
                 FocusMappedRow(grid, map);
+            if (ReferenceEquals(grid, DilutionGrid))
+                UpdateDilutionDetails();
         }
     }
 
     private void FocusMappedRow(DataGrid grid, SampleTrayView map)
     {
-        var cell = grid.CurrentCell;
+        UpdatePositionEntryHint(grid);
+        var cell = SequenceTableView.ViewedCell(grid);
+        if ((!cell.IsValid || !grid.IsKeyboardFocusWithin) &&
+            _positionTargets.TryGetValue(grid, out var target) && grid.Items.Contains(target.Item))
+            cell = target;
         if (cell.Item is not SequenceRow row)
         {
             map.FocusRow(null, [], null);
@@ -456,31 +531,117 @@ public partial class MainWindow : Window
         if (!grid.Items.Contains(reference.Row))
             return;
 
-        MainTabs.SelectedItem = injection ? InjectionTab : DilutionTab;
-        var column = grid.Columns.Single(candidate => candidate.SortMemberPath == PositionColumn(reference.Role));
+        _navigatingTrayGrid = grid;
+        _positionTargets.Remove(grid);
+        if (!injection)
+            ExitDilutionPositionMode();
+        try
+        {
+            MainTabs.SelectedItem = injection ? InjectionTab : DilutionTab;
+            var column = grid.Columns.Single(candidate => candidate.SortMemberPath == PositionColumn(reference.Role));
+            SequenceGridEditing.Commit(grid);
+            grid.ScrollIntoView(reference.Row, column);
+            grid.SelectedCells.Clear();
+            grid.CurrentCell = new DataGridCellInfo(reference.Row, column);
+            grid.SelectedCells.Add(grid.CurrentCell);
+            grid.Focus();
+        }
+        finally
+        {
+            _navigatingTrayGrid = null;
+            UpdatePositionEntryHint(grid);
+        }
+    }
+
+    private sealed record PositionEntry(SequenceRow Row, string Field, string Position, Action<string> Apply);
+
+    private static PositionEntry? PositionEntryFor(DataGridCellInfo cell) => cell switch
+    {
+        { Item: InjectionRow row, Column.SortMemberPath: nameof(InjectionRow.Position) }
+            => new(row, "样品位置", row.Position, value => row.Position = value),
+        _ => null
+    };
+
+    private void RememberPositionTarget(DataGrid grid, DataGridCellInfo target)
+    {
+        if (ReferenceEquals(grid, DilutionGrid))
+        {
+            RememberDilutionPositionTarget(target);
+            return;
+        }
+        if (!ReferenceEquals(grid, InjectionGrid))
+            return;
+        if (!grid.IsReadOnly && PositionEntryFor(target) is not null)
+            _positionTargets[grid] = target;
+        else
+            _positionTargets.Remove(grid);
+
+        UpdatePositionEntryHint(grid);
+    }
+
+    private PositionEntry? ActivePositionEntry(DataGrid grid) =>
+        !grid.IsReadOnly && _positionTargets.TryGetValue(grid, out var target) && grid.Items.Contains(target.Item)
+            ? PositionEntryFor(target) : null;
+
+    private void UpdatePositionEntryHint(DataGrid grid)
+    {
+        if (!ReferenceEquals(grid, InjectionGrid))
+            return;
+        var entry = ActivePositionEntry(grid);
+        InjectionTrayMap?.SetPositionEntryHint(entry is null ? null : $"第 {entry.Row.Number} 行 · {entry.Field}：再次点击可编辑，或点击盘面填入");
+    }
+
+    private void FillPositionFromTray(object? sender, TrayWellClickEventArgs e)
+    {
+        if (sender is not SampleTrayView map)
+            return;
+        if (ReferenceEquals(map, DilutionTrayMap))
+        {
+            FillDilutionPositionFromTray(e);
+            return;
+        }
+        var grid = InjectionGrid;
+        if (ActivePositionEntry(grid) is not { } entry)
+            return;
+
         SequenceGridEditing.Commit(grid);
-        grid.ScrollIntoView(reference.Row, column);
-        grid.SelectedCells.Clear();
-        grid.CurrentCell = new DataGridCellInfo(reference.Row, column);
-        grid.SelectedCells.Add(grid.CurrentCell);
-        grid.Focus();
+        entry.Apply(e.Position);
+        e.Handled = true;
+        StatusLine.Text = $"第 {entry.Row.Number} 行的{entry.Field}已设为 {e.Position}。";
     }
 
     private void ToggleInjectionMap(object sender, RoutedEventArgs e)
     {
         var show = InjectionMapPanel.Visibility != Visibility.Visible;
+        if (!show)
+            _injectionMapWidth = InjectionMapColumn.Width;
+        InjectionMapColumn.MinWidth = show ? _injectionMapMinWidth : 0;
+        InjectionMapColumn.Width = show ? _injectionMapWidth : new GridLength(0);
         InjectionMapPanel.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
-        InjectionMapRow.Height = show ? _injectionMapHeight : new GridLength(0);
+        InjectionSplitter.Visibility = InjectionMapPanel.Visibility;
         ToggleInjectionMapButton.Content = show ? "收起盘面" : "展开盘面";
     }
 
+    private void OpenTrayOverview(object? sender, EventArgs e)
+    {
+        MainTabs.SelectedItem = TrayOverviewTab;
+        if (sender is SampleTrayView { SelectedPosition: { } position })
+            OverviewTray.SetLayout(Profile, GetTrayReferences(), position);
+    }
+
     private void ToggleDilutionDetails(object sender, RoutedEventArgs e) =>
-        ShowDilutionDetails(DilutionDetails.Visibility != Visibility.Visible);
+        ShowDilutionDetails(DilutionDetailsPanel.Visibility != Visibility.Visible);
 
     private void ShowDilutionDetails(bool show)
     {
-        DilutionDetails.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
-        DilutionDetailsRow.Height = show ? _dilutionDetailsHeight : new GridLength(0);
+        if (show == (DilutionDetailsPanel.Visibility == Visibility.Visible))
+            return;
+        if (!show)
+            _dilutionDetailsWidth = DilutionDetailsColumn.Width;
+        DilutionDetailsColumn.MinWidth = show ? _dilutionDetailsMinWidth : 0;
+        DilutionDetailsColumn.Width = show ? _dilutionDetailsWidth : new GridLength(0);
+        DilutionDetailsPanel.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        DilutionSplitter.Visibility = DilutionDetailsPanel.Visibility;
         ToggleDilutionDetailsButton.Content = show ? "收起详情" : "展开详情";
     }
 
@@ -495,32 +656,6 @@ public partial class MainWindow : Window
         ChoosePosition(row, "样品位置", row.Position, position => row.Position = position);
     }
 
-    private void PickDilutionPosition(object sender, RoutedEventArgs e)
-    {
-        SequenceGridEditing.Commit(DilutionGrid);
-        var cell = DilutionGrid.CurrentCell;
-        if (cell.Item is not DilutionRow row)
-        {
-            StatusLine.Text = "请先选择一条稀释记录的瓶位单元格。";
-            return;
-        }
-        switch (cell.Column?.SortMemberPath)
-        {
-            case nameof(DilutionRow.Source):
-                ChoosePosition(row, "母液位置", row.Source, position => row.Source = position);
-                break;
-            case nameof(DilutionRow.Intermediate):
-                ChoosePosition(row, "中间瓶位", row.Intermediate, position => row.Intermediate = position);
-                break;
-            case nameof(DilutionRow.Destination):
-                ChoosePosition(row, "目标位置", row.Destination, position => row.Destination = position);
-                break;
-            default:
-                StatusLine.Text = "请先选中母液位置、中间瓶位或目标位置的单元格。";
-                break;
-        }
-    }
-
     private void ChoosePosition(SequenceRow row, string field, string currentPosition, Action<string> apply)
     {
         var picker = new SampleTrayPicker(Profile, GetTrayReferences(), currentPosition,
@@ -532,44 +667,48 @@ public partial class MainWindow : Window
         }
     }
 
-    private void CalculateDilution(object sender, RoutedEventArgs e)
+    private void RunInjection(object sender, RoutedEventArgs e)
     {
-        SequenceGridEditing.Commit(DilutionGrid);
-        var plan = _dilutionPlanner.Create(Dilutions);
-        foreach (var (row, status) in plan.Statuses)
-            row.Status = status;
-        StepsGrid.ItemsSource = plan.Steps;
-        UsageGrid.ItemsSource = plan.Usage;
-        _hasDilutionPreview = true;
-        var warnings = plan.Usage.Where(item => item.Volume > item.Capacity).ToArray();
-        var invalid = plan.Statuses.Values.Count(status => status != "已计算" && status != "未勾选" &&
-            !status.EndsWith("用量超限", StringComparison.Ordinal));
-        var summary = $"已生成 {plan.Steps.Count} 个步骤";
-        if (invalid > 0) summary += $"，{invalid} 行待修正";
-        if (warnings.Length > 0) summary += $"，{warnings.Length} 个母液瓶位超出 {Profile.SourceCapacity:0} µL";
-        DilutionNote.Foreground = (System.Windows.Media.Brush)FindResource(
-            invalid > 0 || warnings.Length > 0 ? "Warning" : "Muted");
-        DilutionNote.Text = summary + "。";
-        StatusLine.Text = DilutionNote.Text;
-        ShowDilutionDetails(true);
-        DilutionDetails.SelectedItem = DilutionResultTab;
+        if (_running is not null || _exitInProgress || _serialSettingsOpen || _recoveringAs160) return;
+        if (!SequenceGridEditing.Commit(InjectionGrid))
+        {
+            var message = InjectionGrid.CurrentItem is InjectionRow row
+                ? $"第 {row.Number} 行仍有内容无法提交，请检查正在编辑的单元格。"
+                : "当前编辑无法提交，请检查进样序列中的输入。";
+            ShowInjectionStartWarning([], message);
+            return;
+        }
+
+        var issues = new List<SequenceValidationIssue>();
+        var jobs = BuildJobs(issues);
+        _showInjectionValidation = issues.Count > 0;
+        if (_showInjectionValidation)
+        {
+            ShowInjectionStartWarning(issues);
+            return;
+        }
+        if (jobs.Count == 0)
+        {
+            ShowInjectionStartWarning([], Injections.Count == 0
+                ? "进样序列为空，请先添加进样行。"
+                : "请至少勾选一行进样任务。");
+            return;
+        }
+        if (CheckAs160Start(jobs, issues))
+            _injectionRunTask = RunInjectionAsync(jobs);
     }
 
-    private async void RunInjection(object sender, RoutedEventArgs e)
+    private async Task<bool> RunInjectionAsync(IReadOnlyList<InjectionJob> jobs)
     {
-        if (_running is not null) return;
-        SequenceGridEditing.Commit(InjectionGrid);
-        var jobs = BuildJobs();
-        if (jobs is null) return;
-
         using var cancellation = new CancellationTokenSource();
         _running = cancellation;
         SetRunning(true);
-        StatusLine.Text = $"模拟运行 {jobs.Count} 针，收到切阀通知后开始采集倒计时。";
+        var mode = UsesSimulation ? "模拟" : "实机";
+        StatusLine.Text = $"{mode}运行 {jobs.Count} 针，收到切阀通知后开始采集倒计时。";
         try
         {
-            await _sequenceRunner.RunAsync(jobs, cancellation.Token);
-            StatusLine.Text = $"模拟序列已完成，共 {jobs.Count} 针。";
+            await new InjectionSequenceRunner(InjectionDevice).RunAsync(jobs, cancellation.Token);
+            StatusLine.Text = $"{mode}序列已完成，共 {jobs.Count} 针。";
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
@@ -577,58 +716,100 @@ public partial class MainWindow : Window
                 job.Row.Status = "已停止";
             StatusLine.Text = "序列已停止。";
         }
+        catch (Exception error)
+        {
+            StatusLine.Text = $"序列异常：{error.Message}";
+            if (!_exitInProgress)
+                MessageBox.Show(this, error.Message, "序列异常", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return false;
+        }
         finally
         {
             _running = null;
             SetRunning(false);
         }
+        return true;
     }
 
-    private IReadOnlyList<InjectionJob>? BuildJobs()
+    private IReadOnlyList<InjectionJob> BuildJobs(List<SequenceValidationIssue> issues)
     {
         var jobs = new List<InjectionJob>();
-        var invalid = 0;
+        var rowIssues = new List<SequenceValidationIssue>();
         foreach (var row in Injections)
         {
             row.Progress = 0;
             row.TimeProgress = "—";
-            if (!row.Enabled)
-            {
-                row.Status = "未勾选";
-                continue;
-            }
-            var position = Profile.ResolvePosition(row.Position);
-            var validVolume = SequenceInput.TryNumber(row.Volume, out var volume) && volume >= 0;
-            var validTime = SequenceInput.TryAcquisitionSeconds(row.AcquisitionTime, out var seconds);
-            var problem = position is null ? "瓶位无效" :
-                row.Method is null ? "请选择方法" :
-                !validVolume ? "进样量无效" : !validTime ? "采集时间无效" : null;
-            if (problem is not null)
-            {
-                row.Status = problem;
-                invalid++;
-                continue;
-            }
-            row.Status = "待进样";
-            jobs.Add(new(row, new(position!, volume, row.Method!), seconds));
-        }
-        if (invalid > 0 || jobs.Count == 0)
-        {
-            StatusLine.Text = invalid > 0 ? $"请修正 {invalid} 行后开始模拟。" : "请勾选至少一条进样。";
-            return null;
+            rowIssues.Clear();
+            if (InjectionValidation.Check(row, Profile, rowIssues) is { } job)
+                jobs.Add(job);
+            UpdateInjectionErrorMarks(row, rowIssues);
+            issues.AddRange(rowIssues);
         }
         return jobs;
     }
 
+    private void RefreshInjectionValidation(InjectionRow row)
+    {
+        if (!_showInjectionValidation)
+            return;
+        var issues = new List<SequenceValidationIssue>();
+        InjectionValidation.Check(row, Profile, issues);
+        UpdateInjectionErrorMarks(row, issues);
+    }
+
+    private static void UpdateInjectionErrorMarks(InjectionRow row, IReadOnlyList<SequenceValidationIssue> issues)
+    {
+        row.ValidationMessages = issues.Count == 0
+            ? ReadOnlyDictionary<string, string>.Empty
+            : issues.ToDictionary(issue => issue.FieldKey, issue => issue.Detail);
+        row.Status = !row.Enabled ? "未勾选" : issues.Count == 0 ? "待进样" : "参数有误";
+    }
+
+    private DataGridColumn? InjectionColumn(string field) =>
+        InjectionGrid.Columns.FirstOrDefault(column => column.SortMemberPath == field);
+
+    private void ShowInjectionStartWarning(IReadOnlyList<SequenceValidationIssue> issues, string? blockingMessage = null)
+    {
+        var sorted = issues.OrderBy(issue => issue.Row.Number)
+            .ThenBy(issue => InjectionColumn(issue.FieldKey)?.DisplayIndex ?? int.MaxValue)
+            .ToArray();
+        StatusLine.Text = blockingMessage ?? $"发现 {issues.Select(issue => issue.Row).Distinct().Count()} 行配置错误。";
+        var target = SequenceValidationDialog.Show(this, "进样序列校验失败", GetCurrentMonitorWorkArea(), sorted, blockingMessage);
+        if (target is null || !Injections.Contains(target.Row) || InjectionColumn(target.FieldKey) is not { } column)
+            return;
+
+        MainTabs.SelectedItem = InjectionTab;
+        SequenceGridEditing.SelectCell(InjectionGrid, target.Row, column);
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
+        {
+            if (!ReferenceEquals(InjectionGrid.CurrentCell.Item, target.Row) || InjectionGrid.CurrentCell.Column != column)
+                return;
+            InjectionGrid.UpdateLayout();
+            SequenceGridEditing.FindCell(InjectionGrid, column.GetCellContent(target.Row))?.Focus();
+            RememberPositionTarget(InjectionGrid, InjectionGrid.CurrentCell);
+        });
+    }
+
     private void SetRunning(bool running)
     {
-        RunButton.IsEnabled = !running;
-        StopButton.IsEnabled = running;
+        UpdateWorkbenchStatus();
+        UpdateDeviceControls();
         InjectionGrid.IsReadOnly = running;
+        if (running)
+            _positionTargets.Remove(InjectionGrid);
+        UpdatePositionEntryHint(InjectionGrid);
         InjectionFileActions.IsEnabled = !running;
     }
 
-    private void StopInjection(object sender, RoutedEventArgs e) => _running?.Cancel();
+    private async void StopInjection(object sender, RoutedEventArgs e)
+    {
+        if (_running is not null)
+            StopInjectionRun();
+        else
+            await RecoverAs160Async();
+    }
+
+    private void StopInjectionRun() => _running?.Cancel();
 
     private void NewMethod(object sender, RoutedEventArgs e)
     {
@@ -645,6 +826,7 @@ public partial class MainWindow : Window
         MethodInjection.SelectedValue = InjectionMode.Lossless;
         MethodExcess.Text = "0";
         MethodExcess.IsEnabled = false;
+        _savedMethodDraft = CaptureMethodDraft();
     }
 
     private void OpenMethod(object sender, RoutedEventArgs e)
@@ -659,15 +841,15 @@ public partial class MainWindow : Window
         });
     }
 
-    private void SaveMethod(object sender, RoutedEventArgs e)
+    private void SaveMethod(object sender, RoutedEventArgs e) => TrySaveMethodEditor();
+
+    private bool TrySaveMethodEditor() => HandleFile(() =>
     {
-        HandleFile(() =>
-        {
-            var method = ReadMethodEditor();
-            MethodList.SelectedItem = SaveToLibrary(method);
-            StatusLine.Text = $"已保存方法 {method.Name} 到默认目录。";
-        });
-    }
+        var method = ReadMethodEditor();
+        MethodList.SelectedItem = SaveToLibrary(method);
+        _savedMethodDraft = CaptureMethodDraft();
+        StatusLine.Text = $"已保存方法 {method.Name} 到默认目录。";
+    });
 
     private void ExportMethod(object sender, RoutedEventArgs e)
     {
@@ -680,6 +862,7 @@ public partial class MainWindow : Window
             _methodLibrary.Write(path, method);
             if (_methodLibrary.ContainsFile(path))
                 RegisterMethod(method, path);
+            _savedMethodDraft = CaptureMethodDraft();
             StatusLine.Text = $"已导出方法 {method.Name}。";
         });
     }
@@ -796,6 +979,36 @@ public partial class MainWindow : Window
         {
             Mode = BindingMode.TwoWay
         });
+        Dispatcher.BeginInvoke(DispatcherPriority.Input, (Action)(() =>
+        {
+            if (!editor.IsLoaded || !IsActiveMethodEditor(editor))
+                return;
+            if (editor.HasItems)
+            {
+                editor.Focus();
+                editor.IsDropDownOpen = true;
+            }
+            else
+            {
+                StatusLine.Text = "请先保存或导入进样器方法。";
+                SequenceGridEditing.Commit(InjectionGrid);
+            }
+        }));
+    }
+
+    private bool IsActiveMethodEditor(ComboBox editor) =>
+        ReferenceEquals(InjectionGrid.CurrentCell.Item, editor.DataContext) &&
+        InjectionGrid.CurrentCell.Column?.SortMemberPath == nameof(InjectionRow.Method) &&
+        SequenceGridEditing.FindCell(InjectionGrid, editor) is { IsEditing: true };
+
+    private void CommitInjectionMethodChoice(object sender, EventArgs e)
+    {
+        if (sender is ComboBox editor && IsActiveMethodEditor(editor))
+            Dispatcher.BeginInvoke(DispatcherPriority.Input, (Action)(() =>
+            {
+                if (IsActiveMethodEditor(editor))
+                    SequenceGridEditing.Commit(InjectionGrid);
+            }));
     }
 
     private void DeleteMethod(object sender, RoutedEventArgs e)
@@ -824,6 +1037,7 @@ public partial class MainWindow : Window
         MethodWashVolume.Text = SequenceInput.Number(method.WashVolume);
         MethodInjection.SelectedValue = method.Injection;
         MethodExcess.Text = SequenceInput.Number(method.ExcessVolume ?? 0);
+        _savedMethodDraft = CaptureMethodDraft();
     }
 
     private void InjectionModeChanged(object sender, SelectionChangedEventArgs e)
@@ -832,14 +1046,16 @@ public partial class MainWindow : Window
             MethodExcess.IsEnabled = MethodInjection.SelectedValue is InjectionMode.FullLoop;
     }
 
-    private void OnClosing(object? sender, CancelEventArgs e)
+    private void MinimizeWindow(object sender, RoutedEventArgs e) => SystemCommands.MinimizeWindow(this);
+
+    private void ToggleMaximizeWindow(object sender, RoutedEventArgs e)
     {
-        if (_running is not null)
-        {
-            _running.Cancel();
-            e.Cancel = true;
-            return;
-        }
-        e.Cancel = !CanReplace(injection: true) || !CanReplace(injection: false);
+        if (WindowState == WindowState.Maximized)
+            SystemCommands.RestoreWindow(this);
+        else
+            SystemCommands.MaximizeWindow(this);
     }
+
+    private void CloseWindow(object sender, RoutedEventArgs e) => SystemCommands.CloseWindow(this);
+
 }

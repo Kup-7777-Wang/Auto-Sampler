@@ -1,4 +1,16 @@
 <Application x:Class="Autosampler.Presentation.App"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    StartupUri="/Presentation/Views/MainWindow.xaml" />
+    StartupUri="/Presentation/Views/MainWindow.xaml">
+  <Application.Resources>
+    <ResourceDictionary>
+      <ResourceDictionary.MergedDictionaries>
+        <ResourceDictionary Source="/IonAutosampler;component/Presentation/Resources/Palette.xaml"/>
+        <ResourceDictionary Source="/IonAutosampler;component/Presentation/Resources/Icons.xaml"/>
+        <ResourceDictionary Source="/IonAutosampler;component/Presentation/Resources/Workbench.xaml"/>
+        <ResourceDictionary Source="/IonAutosampler;component/Presentation/Resources/CommonControls.xaml"/>
+        <ResourceDictionary Source="/IonAutosampler;component/Presentation/Resources/SequenceTables.xaml"/>
+      </ResourceDictionary.MergedDictionaries>
+    </ResourceDictionary>
+  </Application.Resources>
+</Application>

@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using System.Text.Json.Serialization;
 using Autosampler.Domain.Methods;
 
@@ -11,6 +12,7 @@ public sealed class InjectionRow : SequenceRow
     private string _acquisitionTime = "";
     private double _progress;
     private string _timeProgress = "—";
+    private IReadOnlyDictionary<string, string> _validationMessages = ReadOnlyDictionary<string, string>.Empty;
 
     public string Volume { get => _volume; set => Set(ref _volume, value ?? ""); }
     public string Position { get => _position; set => Set(ref _position, value ?? ""); }
@@ -20,4 +22,11 @@ public sealed class InjectionRow : SequenceRow
     public double Progress { get => _progress; set => Set(ref _progress, value); }
     [JsonIgnore]
     public string TimeProgress { get => _timeProgress; set => Set(ref _timeProgress, value); }
+
+    [JsonIgnore]
+    public IReadOnlyDictionary<string, string> ValidationMessages
+    {
+        get => _validationMessages;
+        internal set => Set(ref _validationMessages, value);
+    }
 }

@@ -10,5 +10,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ApplicationDefinition Include="Presentation/App.xaml" />
+    <Compile Remove="Tests/**/*.cs" />
+    <PackageReference Include="System.IO.Ports" Version="10.0.16" />
   </ItemGroup>
 </Project>
