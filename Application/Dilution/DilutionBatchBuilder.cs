@@ -13,6 +13,7 @@ public sealed record DilutionBatchPreview(IReadOnlyList<DilutionRow> Rows, decim
 {
     public bool CanApply => Error is null && Rows.Count != 0;
     public IReadOnlyList<string> Notices { get; init; } = [];
+    public IReadOnlyList<string> SharedInjectionPositions { get; init; } = [];
 }
 
 public sealed class DilutionBatchBuilder(InstrumentProfile profile)
@@ -23,6 +24,7 @@ public sealed class DilutionBatchBuilder(InstrumentProfile profile)
     public DilutionBatchPreview Preview(DilutionBatchRequest request, IReadOnlyList<DilutionRow> existing,
         DilutionAllocationSettings settings)
     {
+        var notices = new List<string>();
         var level = _bottles.GetLevel(request.Factor, out var factor);
         if (request.Count < 1 || request.Count > profile.Positions.Count || request.FirstNumber < 0 ||
             (long)request.FirstNumber + request.Count - 1 > int.MaxValue)
@@ -32,9 +34,10 @@ public sealed class DilutionBatchBuilder(InstrumentProfile profile)
         if (_planner.CalculateVolumes(factor, "", null, "") is not { } volumes)
             return Error("量化后的体积超出当前仪器配置");
 
-        var notices = new List<string>();
         var occupancy = _bottles.Scan(existing, settings.Protected);
         var reserved = new HashSet<string>(settings.Protected);
+        if (request.SkipOccupied)
+            reserved.UnionWith(settings.InjectionPositions);
         var sourceEnd = request.Descending ? profile.Positions[0] : profile.Positions[^1];
         IEnumerable<string> From(string start) => new BottleRange(start, sourceEnd, request.Descending)
             .Positions(profile).SkipWhile(position => position != profile.ResolvePosition(start));
@@ -45,6 +48,9 @@ public sealed class DilutionBatchBuilder(InstrumentProfile profile)
         var targets = Collect(request.FirstTarget, "目标瓶", out issue);
         if (issue is not null)
             return Error(issue);
+        var shared = sources.Concat(targets).Where(settings.InjectionPositions.Contains).ToArray();
+        if (shared.Length > 0)
+            notices.Add($"进样表也引用了 {string.Join("、", shared)}。请确认母液来源、目标瓶是否为空及进样顺序。");
         if (settings.Confirmed && settings.AllocateTarget)
         {
             var outside = targets.Except(settings.Target.Positions(profile)).ToArray();
@@ -62,14 +68,14 @@ public sealed class DilutionBatchBuilder(InstrumentProfile profile)
         }).ToArray();
         var combined = existing.Concat(drafts).ToArray();
         var preview = new DilutionBatchPreview(drafts, volumes.DiluentVolume * request.Count, volumes.Steps.Count, null)
-            { Notices = notices };
+            { Notices = notices, SharedInjectionPositions = shared };
         if (level == DilutionLevel.Double && request.AutoIntermediate)
         {
             if (!settings.Confirmed || !settings.AllocateIntermediate)
                 return preview with { Error = "请先在瓶位设置中启用中间瓶自动分配并确认空瓶区域" };
             var allocation = _bottles.Allocate(combined, settings, onlyRows: drafts.ToHashSet());
             if (allocation.Intermediate.Missing > 0)
-                return preview with { Error = Shortage("中间瓶", allocation.Intermediate) };
+                return preview with { Error = Shortage("中间瓶", allocation.Intermediate, allocation.MissingIntermediateRows) };
         }
 
         var plan = _planner.Create(combined, settings.Protected);
@@ -84,25 +90,28 @@ public sealed class DilutionBatchBuilder(InstrumentProfile profile)
             var candidates = From(first).ToArray();
             bool IsTaken(string position) => reserved.Contains(position) || occupancy.IsUsed(position);
             var values = candidates.Where(pos => !request.SkipOccupied || !IsTaken(pos)).Take(request.Count).ToArray();
-            if (request.SkipOccupied && values.Length > 0)
+            if (request.SkipOccupied)
             {
-                var skipped = candidates.TakeWhile(pos => pos != values[^1]).Where(IsTaken).ToArray();
+                var considered = values.Length == request.Count ? candidates.TakeWhile(pos => pos != values[^1]) : candidates;
+                var skipped = considered.Where(IsTaken).ToArray();
                 if (skipped.Length > 0)
-                    notices.Add($"{fieldName}跳过已占用或保留的位置：{string.Join("、", skipped)}");
+                    notices.Add($"{fieldName}跳过已占用或保留的位置 {string.Join("、", skipped)}");
             }
             if (values.Length > 1 && values[0].Split('-')[0] != values[^1].Split('-')[0])
                 notices.Add($"{fieldName}跨盘分配：{values[0]} 至 {values[^1]}");
             var conflict = values.FirstOrDefault(IsTaken);
             error = conflict is not null ? $"{fieldName} {conflict} 已占用" :
-                values.Length < request.Count ? Shortage(fieldName, new(request.Count, values.Length)) : null;
+                values.Length < request.Count ? Shortage(fieldName, new(request.Count, values.Length),
+                    Enumerable.Range(existing.Count + values.Length + 1, request.Count - values.Length).ToArray()) : null;
             return values;
         }
 
-        DilutionBatchPreview Error(string text) => new([], 0, 0, text);
+        DilutionBatchPreview Error(string text) => new([], 0, 0, text) { Notices = notices };
     }
 
-    public static string Shortage(string label, BottleRequest request) =>
-        $"{label}需要 {request.Needed} 个，当前可用 {request.Assigned} 个，缺少 {request.Missing} 个";
+    public static string Shortage(string label, BottleRequest request, IReadOnlyList<int>? rows = null) =>
+        $"{label}需要 {request.Needed} 个，当前可用 {request.Assigned} 个，缺少 {request.Missing} 个" +
+        (rows is { Count: > 0 } ? $"，涉及第 {string.Join("、", rows)} 行" : "");
 }
 
 public static class DilutionPaste
@@ -141,11 +150,21 @@ public static class DilutionPaste
                 case nameof(DilutionRow.Name): row.Name = value; break;
                 case nameof(DilutionRow.Enabled): row.Enabled = ParseEnabled(value) == true; break;
                 case nameof(DilutionRow.Source): row.Source = value.Trim(); break;
-                case nameof(DilutionRow.Destination): row.Assign(DilutionPosition.Destination, value.Trim()); break;
+                case nameof(DilutionRow.Destination):
+                    PastePosition(DilutionPosition.Destination, row.Destination, value);
+                    break;
                 case nameof(DilutionRow.Intermediate) when bottles.GetLevel(row.Factor, out _) == DilutionLevel.Double:
-                    row.Assign(DilutionPosition.Intermediate, value.Trim());
+                    PastePosition(DilutionPosition.Intermediate, row.Intermediate, value);
                     break;
             }
+        }
+
+        // Spreadsheet blanks are placeholders. Repeating a bottle must not change its assignment type.
+        void PastePosition(DilutionPosition field, string previous, string text)
+        {
+            var position = text.Trim();
+            if (position.Length != 0 && !position.Equals(previous.Trim(), StringComparison.OrdinalIgnoreCase))
+                row.Assign(field, position);
         }
     }
 

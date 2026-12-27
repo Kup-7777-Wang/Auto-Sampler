@@ -114,7 +114,8 @@ internal static class SequenceGridEditing
         !column.IsReadOnly && column.SortMemberPath != nameof(InjectionRow.Method);
 
     public static int Fill<T>(DataGrid grid, IList<T> rows, InstrumentProfile profile, bool series,
-        Func<T, PropertyDescriptor, object?, bool>? apply = null)
+        Func<T, PropertyDescriptor, object?, bool>? apply = null,
+        Action<T, PropertyDescriptor, object?>? validate = null)
         where T : SequenceRow
     {
         Commit(grid);
@@ -143,6 +144,10 @@ internal static class SequenceGridEditing
                 updates.Add((rows[indexes[offset]], field, value));
             }
         }
+        // Validate all selected targets before changing any cell.
+        if (validate is not null)
+            foreach (var (row, field, value) in updates)
+                validate(row, field, value);
         var count = 0;
         foreach (var (row, field, value) in updates)
         {

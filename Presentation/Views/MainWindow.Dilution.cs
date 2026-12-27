@@ -23,7 +23,7 @@ public partial class MainWindow
     private bool _refreshingDilution;
     private int _noticeIndex;
 
-    private sealed record DilutionNotice(DilutionRow Row, string Message)
+    private sealed record DilutionNotice(DilutionRow Row, string Message, string? Field = null)
     {
         public string Label => $"第 {Row.Number} 行 · {Message}";
     }
@@ -63,20 +63,22 @@ public partial class MainWindow
         try
         {
             _dilutionBottles.ClearUnusedIntermediates(Dilutions);
+            var settings = CurrentAllocationSettings();
             var allocation = onlyRows.Count > 0
-                ? _dilutionBottles.Allocate(Dilutions, _dilutionSettings, onlyRows: onlyRows) : null;
+                ? _dilutionBottles.Allocate(Dilutions, settings, onlyRows: onlyRows) : null;
             _dilutionPlan = _dilutionPlanner.Create(Dilutions, _dilutionSettings.Protected, _dilutionCalculated);
             foreach (var (row, config) in _dilutionPlan.Rows)
                 row.Configuration = config;
 
-            var notices = _dilutionPlan.Rows.Where(entry => entry.Value.HasIssue ||
-                    (entry.Key.Enabled && (entry.Value.Status == "待分配" ||
-                        _dilutionCalculated && entry.Value.Status == "待配置")))
-                .Select(entry => new DilutionNotice(entry.Key, entry.Value.Message ?? entry.Value.Status)).ToArray();
+            var availability = _dilutionBottles.GetAvailability(Dilutions, settings);
+            var shared = SharedBottleNotices();
+            var notices = AllocationNotices(_dilutionPlan, availability).Concat(shared).ToArray();
+            UpdateAllocationCapacity(availability, shared.Length);
             DilutionIssues.ItemsSource = notices;
             _noticeIndex = 0;
             DilutionIssueLink.Visibility = notices.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-            DilutionIssueLink.Content = $"{notices.Length} 行需处理";
+            DilutionIssueLink.Content = $"{notices.Length} 处需核对";
+            DilutionIssueLink.ToolTip = string.Join(Environment.NewLine, notices.Take(8).Select(n => n.Label));
             var allocationText = AllocationShortage(allocation);
 
             var enabled = _dilutionPlan.Rows.Count(entry => entry.Key.Enabled);
@@ -104,9 +106,9 @@ public partial class MainWindow
             return null;
         var issues = new List<string>();
         if (result.Intermediate.Missing > 0)
-            issues.Add(DilutionBatchBuilder.Shortage("中间瓶", result.Intermediate));
+            issues.Add(DilutionBatchBuilder.Shortage("中间瓶", result.Intermediate, result.MissingIntermediateRows));
         if (result.Target.Missing > 0)
-            issues.Add(DilutionBatchBuilder.Shortage("目标瓶", result.Target));
+            issues.Add(DilutionBatchBuilder.Shortage("目标瓶", result.Target, result.MissingTargetRows));
         return issues.Count == 0 ? null : string.Join("；", issues);
     }
 
@@ -168,14 +170,14 @@ public partial class MainWindow
         if (!SequenceGridEditing.Commit(DilutionGrid)) return;
         var row = notice.Row;
         var config = row.Configuration;
-        var field = config.SourceIssue is not null ? nameof(DilutionRow.Source)
+        var field = notice.Field ?? (config.SourceIssue is not null ? nameof(DilutionRow.Source)
             : config.FactorIssue is not null ? nameof(DilutionRow.Factor)
             : config.IntermediateIssue is not null ? nameof(DilutionRow.Intermediate)
             : config.DestinationIssue is not null ? nameof(DilutionRow.Destination)
             : string.IsNullOrWhiteSpace(row.Source) ? nameof(DilutionRow.Source)
             : string.IsNullOrWhiteSpace(row.Factor) ? nameof(DilutionRow.Factor)
             : config.CanEditIntermediate && string.IsNullOrWhiteSpace(row.Intermediate) ? nameof(DilutionRow.Intermediate)
-            : nameof(DilutionRow.Destination);
+            : nameof(DilutionRow.Destination));
         var column = DilutionGrid.Columns.Single(c => c.SortMemberPath == field);
         SequenceGridEditing.SelectCell(DilutionGrid, row, column);
         DilutionGrid.UpdateLayout();
@@ -233,7 +235,8 @@ public partial class MainWindow
             if (field is { } positionField)
             {
                 var typed = input.Text.Trim();
-                row.Assign(positionField, Profile.ResolvePosition(typed) ?? typed);
+                if (!TryAssignBottle(row, positionField, Profile.ResolvePosition(typed) ?? typed))
+                    input.GetBindingExpression(TextBox.TextProperty)?.UpdateTarget();
             }
             else if (e.Column.SortMemberPath == nameof(DilutionRow.Factor))
                 input.GetBindingExpression(TextBox.TextProperty)?.UpdateSource();
@@ -313,7 +316,11 @@ public partial class MainWindow
         DilutionGrid.CancelEdit(DataGridEditingUnit.Cell);
         ExitDilutionPositionMode();
         ClearUndo(false);
-        row.Assign(field, e.Position);
+        if (!TryAssignBottle(row, field, e.Position))
+        {
+            e.SelectWell = false;
+            return;
+        }
         StatusLine.Text = $"第 {row.Number} 行{DilutionOccupancy.FieldName(field)}已设为 {e.Position}。";
     }
 
@@ -325,10 +332,10 @@ public partial class MainWindow
         {
             if (_dilutionBottles.GetLevel(row.Factor, out _) != DilutionLevel.Double)
                 return false;
-            row.Assign(DilutionPosition.Intermediate, (string?)value ?? "");
+            AssignIfDifferent(row, DilutionPosition.Intermediate, (string?)value ?? "");
         }
         else if (field.Name == nameof(DilutionRow.Destination))
-            row.Assign(DilutionPosition.Destination, (string?)value ?? "");
+            AssignIfDifferent(row, DilutionPosition.Destination, (string?)value ?? "");
         else
             field.SetValue(row, value);
         return true;
@@ -370,12 +377,20 @@ public partial class MainWindow
         }
         if (_dilutionRefreshQueued) RefreshDilution();
         var drafts = Dilutions.Select(row => row.CopyForPreview()).ToArray();
-        var result = _dilutionBottles.Allocate(drafts, _dilutionSettings, reassign);
+        var result = _dilutionBottles.Allocate(drafts, CurrentAllocationSettings(), reassign);
         var changed = Dilutions.Zip(drafts).Where(pair => pair.First.Intermediate != pair.Second.Intermediate ||
             pair.First.Destination != pair.Second.Destination).ToArray();
         if (changed.Length == 0)
         {
-            StatusLine.Text = AllocationShortage(result) ?? "没有需要变更的瓶位。";
+            var shortage = AllocationShortage(result);
+            StatusLine.Text = shortage ?? (reassign
+                ? "没有可重排的变更。手动、未勾选或被引用的瓶位已保留。"
+                : "已勾选任务没有可补齐的空位，已有瓶位保持不变。");
+            if (shortage is not null || DilutionIssueLink.IsVisible)
+            {
+                ShowDilutionDetails(true);
+                DilutionDetails.SelectedItem = DilutionResultTab;
+            }
             return;
         }
         if (!ConfirmDilutionAllocation(changed, result, reassign)) return;
@@ -399,8 +414,9 @@ public partial class MainWindow
         RefreshDilution();
         var placeholder = Dilutions.Count == 1 && Dilutions[0] is
             { Enabled: true, Name.Length: 0, Factor.Length: 0, Source.Length: 0, Intermediate.Length: 0, Destination.Length: 0 };
-        if (DilutionDialog.Batch(this, Profile, _dilutionSettings, request =>
-                _dilutionBatchBuilder.Preview(request, placeholder ? [] : Dilutions, _dilutionSettings)) is not { CanApply: true } result)
+        var settings = CurrentAllocationSettings();
+        if (DilutionDialog.Batch(this, Profile, settings, request =>
+                _dilutionBatchBuilder.Preview(request, placeholder ? [] : Dilutions, settings)) is not { CanApply: true } result)
             return;
 
         SaveUndo(false);

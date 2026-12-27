@@ -61,6 +61,14 @@ public sealed class DilutionRow : SequenceRow
         Destination = Destination
     };
 
+    internal DilutionRow CopyForNewBottles() => new()
+    {
+        Enabled = Enabled,
+        Name = Name,
+        Source = Source,
+        Factor = Factor
+    };
+
     public void Assign(DilutionPosition field, string position, BottleAssignment assignment = BottleAssignment.Manual)
     {
         if (field == DilutionPosition.Intermediate)

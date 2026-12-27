@@ -1,6 +1,5 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-  <StreamGeometry x:Key="IconPeak">M 1,18 H 4 L 6,10 L 8,18 H 10 L 13,3 L 16,18 H 19</StreamGeometry>
   <StreamGeometry x:Key="IconList">M 7,4 H 18 M 7,10 H 18 M 7,16 H 18 M 2,4 H 3 M 2,10 H 3 M 2,16 H 3</StreamGeometry>
   <StreamGeometry x:Key="IconFlask">M 7,2 H 13 M 8,2 V 8 L 3,16 Q 2,18 4,18 H 16 Q 18,18 17,16 L 12,8 V 2 M 6,12 H 14</StreamGeometry>
   <StreamGeometry x:Key="IconSliders">M 2,5 H 7 M 11,5 H 18 M 2,10 H 12 M 16,10 H 18 M 2,15 H 4 M 8,15 H 18 M 9,3 V 7 M 14,8 V 12 M 6,13 V 17</StreamGeometry>

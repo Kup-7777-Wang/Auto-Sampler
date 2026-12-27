@@ -109,7 +109,7 @@ internal sealed class DilutionDialog : Window
         useMiddle.Click += (_, _) => confirm.IsChecked = false;
         useTarget.Click += (_, _) => confirm.IsChecked = false;
 
-        dialog.Message("自动分配会跳过已引用、已用或需保留的瓶位。");
+        dialog.Message("自动分配只补齐已勾选任务的空缺瓶位，跳过进样表、稀释表已用瓶位及保留位。两区重叠时优先使用各自独占的瓶位。");
         var save = dialog.Action("应用", true);
         dialog.Finish();
         DilutionAllocationSettings? result = null;
@@ -148,7 +148,10 @@ internal sealed class DilutionDialog : Window
         var mode = dialog.Choose("中间瓶分配方式", ["自动分配", "稍后手动指定"],
             !settings.Confirmed || !settings.AllocateIntermediate);
         var order = dialog.Choose("瓶位递增方向", ["从小到大", "从大到小"]);
-        var skip = dialog.Check("跳过已占用瓶位", true);
+        var skip = dialog.Check("跳过已占用瓶位（含进样表）", true);
+        skip.ToolTip = "取消勾选可指定与进样表共用的瓶位。稀释表已用瓶位和保留位始终不可覆盖。";
+        var confirmShared = dialog.Check("我已核对与进样表共用的瓶位及操作顺序", false);
+        confirmShared.Visibility = Visibility.Collapsed;
         var inspect = dialog.Action("生成预览", true);
         var apply = dialog.Action("添加到序列");
         apply.IsEnabled = false;
@@ -160,46 +163,58 @@ internal sealed class DilutionDialog : Window
         foreach (var entry in new[] { mode, order })
             entry.SelectionChanged += (_, _) => InvalidatePreview();
         skip.Click += (_, _) => InvalidatePreview();
+        confirmShared.Click += (_, _) => apply.IsEnabled = CanApply(result);
         inspect.Click += (_, _) =>
         {
             result = Build();
             dialog.UpdateLayout();
-            dialog._message.BringIntoView(new Rect(0, 0, 1, 24));
+            if (confirmShared.IsVisible)
+                confirmShared.BringIntoView();
+            else
+                dialog._message.BringIntoView(new Rect(0, 0, 1, 24));
         };
         apply.Click += (_, _) =>
         {
-            if (result is { CanApply: true })
+            if (CanApply(result))
                 dialog.DialogResult = true;
         };
         return dialog.ShowDialog() == true ? result : null;
 
+        bool CanApply(DilutionBatchPreview? candidate) => candidate is { CanApply: true } &&
+            (candidate.SharedInjectionPositions.Count == 0 || confirmShared.IsChecked == true);
+
         void InvalidatePreview()
         {
             apply.IsEnabled = false;
+            confirmShared.IsChecked = false;
+            confirmShared.Visibility = Visibility.Collapsed;
             result = null;
             dialog.Message(null);
         }
 
         DilutionBatchPreview? Build()
         {
+            InvalidatePreview();
             if (!int.TryParse(number.Text, out var first) || !int.TryParse(count.Text, out var size))
             {
-                InvalidatePreview();
                 dialog.Message("请输入有效的起始编号和样品数量。", true);
                 return null;
             }
             var candidate = preview(new(prefix.Text, first, size, source.Text, target.Text, factor.Text,
                 mode.SelectedIndex == 0, order.SelectedIndex == 1, skip.IsChecked == true));
-            apply.IsEnabled = candidate.CanApply;
+            if (candidate.CanApply && candidate.SharedInjectionPositions.Count > 0)
+                confirmShared.Visibility = Visibility.Visible;
+            apply.IsEnabled = CanApply(candidate);
             var total = candidate.Rows.Count;
-            var message = total == 0 ? "" :
+            var message = string.Concat(candidate.Notices.Select(notice => notice + "\n"));
+            if (total > 0)
+                message +=
                 $"样品 {total} 个 · 一级 {(candidate.StageCount == 1 ? total : 0)} · 二级 {(candidate.StageCount == 2 ? total : 0)}\n" +
                 $"母液瓶 {total} · 需用中间瓶 {(candidate.StageCount == 2 ? total : 0)} · 目标瓶 {total} · 稀释液 {candidate.DiluentVolume:0.0} µL\n" +
-                string.Concat(candidate.Notices.Select(notice => notice + "\n")) +
                 string.Join("\n", candidate.Rows.Select(row =>
                     $"第 {row.Number} 行　{row.Name}　{row.Source} → {(candidate.StageCount == 2 ? (string.IsNullOrEmpty(row.Intermediate) ? "待分配" : row.Intermediate) + " → " : "")}{row.Destination}"));
             dialog.Message(string.Join("\n", new[] { message, candidate.Error }.Where(text => !string.IsNullOrEmpty(text))),
-                candidate.Error is not null);
+                candidate.Error is not null || candidate.SharedInjectionPositions.Count > 0);
             return candidate;
         }
     }

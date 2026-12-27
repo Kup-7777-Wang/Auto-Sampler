@@ -8,10 +8,15 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AssemblyName>IonAutosampler</AssemblyName>
+    <Product>AS160自动进样器</Product>
+    <AssemblyTitle>$(Product)</AssemblyTitle>
+    <Version>1.0.4</Version>
+    <ApplicationIcon>Presentation/Assets/AS160.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
     <Page Include="Presentation/**/*.xaml" Exclude="Presentation/App.xaml" />
     <ApplicationDefinition Include="Presentation/App.xaml" />
+    <Resource Include="$(ApplicationIcon);Presentation/Assets/AS160.png" />
     <Resource Include="Presentation/Assets/OperationGuide/*.jpg;Presentation/Assets/OperationGuide/*.png" />
     <Compile Remove="Tests/**/*.cs" />
     <InternalsVisibleTo Include="Autosampler.As160Serial.Tests" />

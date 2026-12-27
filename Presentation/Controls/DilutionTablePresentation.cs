@@ -27,7 +27,7 @@ public sealed class DilutionIntermediateColumn : DataGridTextColumn
     private sealed class IntermediateDisplay : IMultiValueConverter
     {
         public object Convert(object[] values, Type targetType, object parameter, CultureInfo culture) =>
-            values[1] is true ? values[0] as string ?? "" : "—";
+            values[0] is string { Length: > 0 } position ? position : values[1] is true ? "" : "—";
         public object[] ConvertBack(object value, Type[] targetTypes, object parameter, CultureInfo culture) =>
             throw new NotSupportedException();
     }

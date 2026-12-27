@@ -91,8 +91,11 @@ public partial class MainWindow
         var dialog = ReviewDialog("进样核对", panel, "IconList");
         var close = dialog.AddAction(checkOnly ? "关闭" : "取消", cancel: true);
         if (!checkOnly)
-            dialog.AddAction($"从第 {first} 行{(UsesSimulation ? "模拟" : "开始进样")}", WorkbenchDialogTone.Primary)
-                .Click += (_, _) => dialog.Accept();
+        {
+            var start = dialog.AddAction($"从第 {first} 行{(UsesSimulation ? "模拟" : "开始进样")}", WorkbenchDialogTone.Primary);
+            if (shared.Length > 0) RequireSharedBottleCheck(panel, start);
+            start.Click += (_, _) => dialog.Accept();
+        }
         return dialog.ShowWithShade(close) == true;
     }
 

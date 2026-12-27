@@ -1,0 +1,39 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="$(var.Product)" Version="$(var.Version)" Manufacturer="AS160" Scope="perUser"
+           Language="2052" Codepage="936" UpgradeCode="{40C61F0E-B782-4E88-BC27-DFDC1BC3F397}">
+    <MajorUpgrade Schedule="afterInstallInitialize" DowngradeErrorMessage="本机已安装较新的 $(var.Product) 版本。"/>
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high"/>
+    <Property Id="ARPNOMODIFY" Value="1"/>
+    <Icon Id="AS160.ico" SourceFile="$(var.Icon)"/>
+    <Property Id="ARPPRODUCTICON" Value="AS160.ico"/>
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="UserPrograms" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="IonAutosampler-AS160">
+          <?include Files.wxi?>
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="As160Menu" Name="AS160">
+        <Component Id="StartMenu" Guid="{8BCC8198-A7BF-45F7-86B9-19879872006B}" Bitness="always64">
+          <Shortcut Id="StartMenuAs160" Name="$(var.Product)" Target="[#MainExe]" WorkingDirectory="INSTALLFOLDER"
+                    Icon="AS160.ico" IconIndex="0"/>
+          <RemoveFolder Id="RemoveAs160Menu" On="uninstall"/>
+          <RegistryValue Root="HKCU" Key="Software\IonAutosampler\AS160\Install" Name="StartMenu" Type="integer" Value="1" KeyPath="yes"/>
+        </Component>
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="DesktopFolder">
+      <Component Id="Desktop" Guid="{E0295AB5-3D89-485D-AAC6-285765E4B3DC}" Bitness="always64">
+        <Shortcut Id="DesktopAs160" Name="$(var.Product)" Target="[#MainExe]" WorkingDirectory="INSTALLFOLDER"
+                  Icon="AS160.ico" IconIndex="0"/>
+        <RegistryValue Root="HKCU" Key="Software\IonAutosampler\AS160\Install" Name="Desktop" Type="integer" Value="1" KeyPath="yes"/>
+      </Component>
+    </StandardDirectory>
+    <Feature Id="AS160" Title="$(var.Product)" Level="1">
+      <ComponentRef Id="StartMenu"/>
+      <ComponentRef Id="Desktop"/>
+      <?include Components.wxi?>
+    </Feature>
+  </Package>
+</Wix>

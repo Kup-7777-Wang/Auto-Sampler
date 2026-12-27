@@ -18,6 +18,8 @@ public partial class MainWindow
     private void InitializeWorkflow()
     {
         MethodName.TextChanged += (_, _) => UpdateMethodSummary();
+        MethodWash.SelectionChanged += (_, _) => UpdateMethodSummary();
+        MethodWashVolume.TextChanged += (_, _) => UpdateMethodSummary();
         MethodExcess.TextChanged += (_, _) => UpdateMethodSummary();
         MethodInjection.SelectionChanged += (_, _) => UpdateMethodSummary();
         InjectionColumn(nameof(InjectionRow.Position))!.DisplayIndex = 3;

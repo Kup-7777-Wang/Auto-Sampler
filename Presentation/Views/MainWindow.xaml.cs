@@ -82,6 +82,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             _simulationCursor.Update(change);
             _deviceCursor.Update(change);
             QueueTrayRefresh(InjectionTrayMap);
+            QueueDilutionUpdate(null);
         };
         Dilutions.CollectionChanged += (_, _) => QueueTrayRefresh(DilutionTrayMap);
         MethodWash.ItemsSource = new Choice<WashMode>[]
@@ -158,6 +159,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             nameof(InjectionRow.Volume) or nameof(InjectionRow.Position) or nameof(InjectionRow.Method) or
             nameof(InjectionRow.AcquisitionTime))
             RefreshInjectionValidation(changedInjection);
+        if (sender is InjectionRow && e.PropertyName == nameof(InjectionRow.Position))
+            QueueDilutionUpdate(null);
         var allocateFor = sender is DilutionRow row && e.PropertyName is
             nameof(DilutionRow.Factor) or nameof(DilutionRow.Source) or nameof(DilutionRow.Intermediate) or
             nameof(DilutionRow.Destination) ? row : null;
@@ -421,6 +424,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
                 _ => true
             };
         }
+        if (ReferenceEquals(grid, DilutionGrid)) PrepareBottleLockMenu();
     }
 
     private void InsertInjection(object sender, RoutedEventArgs e) => InsertInjectionRows(1);
@@ -435,8 +439,25 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     private void InsertInjectionRows(int count) =>
         CopyRows(InjectionGrid, Injections, count, true, source => source.CopyConfiguration());
 
-    private void InsertDilutionRows(int count) =>
-        CopyRows(DilutionGrid, Dilutions, count, false, source => source.CopyConfiguration());
+    private void InsertDilutionRows(int count)
+    {
+        if (count < 1 || _dilutionDispatched || DilutionGrid.IsReadOnly || !SequenceGridEditing.Commit(DilutionGrid))
+            return;
+        if (SequenceTableView.ViewedCell(DilutionGrid).Item is not DilutionRow source)
+        {
+            StatusLine.Text = "请先选择要复制的稀释任务。";
+            return;
+        }
+        if (_dilutionRefreshQueued) RefreshDilution();
+        Insert(DilutionGrid, Dilutions, count, false, _ =>
+        {
+            var copy = source.CopyForNewBottles();
+            _dilutionAllocationRows.Add(copy);
+            return copy;
+        });
+        RefreshDilution();
+        StatusLine.Text = $"已复制 {count} 行，原行瓶位不变。请核对新行的瓶位和母液总用量。";
+    }
 
     private void CopyRows<T>(DataGrid grid, ObservableCollection<T> rows, int count, bool injection,
         Func<T, T> copy) where T : SequenceRow
@@ -470,8 +491,10 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     private void Delete<T>(DataGrid grid, IList<T> rows, bool injection) where T : SequenceRow
     {
         if (!CanEditSelection(grid)) return;
-        var selected = grid.SelectedCells.Select(c => c.Item).OfType<T>().Distinct().Count();
+        var selection = grid.SelectedCells.Select(c => c.Item).OfType<T>().ToHashSet();
+        var selected = selection.Count;
         if (selected == 0) { StatusLine.Text = "请先选择要删除的行。"; return; }
+        if (!injection && !CanRemoveDilutions(selection.OfType<DilutionRow>().ToHashSet())) return;
         if (selected > 1 && !ConfirmChange("删除所选行", $"将删除选中的 {selected} 整行，包含所有列。", "删除")) return;
         SaveUndo(injection);
         var count = SequenceGridEditing.Delete(grid, rows, row => Detach(row));
@@ -491,7 +514,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             if (!CanEditSelection(grid)) return;
             SaveUndo(ReferenceEquals(grid, InjectionGrid));
             var count = SequenceGridEditing.Fill(grid, rows, Profile, series, ReferenceEquals(grid, DilutionGrid)
-                ? ApplyDilutionFill : null);
+                ? ApplyDilutionFill : null, ReferenceEquals(grid, DilutionGrid) ? CheckDilutionFill : null);
             StatusLine.Text = count == 0 ? "请选择起始单元格和下方的目标单元格。" : $"已填充 {count} 个单元格。";
         }
         catch (Exception error) when (error is InvalidOperationException or OverflowException)

@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using Autosampler.Application.Common;
 using Autosampler.Domain.Instruments;
 using Autosampler.Domain.Sequences;
@@ -25,6 +26,10 @@ public sealed record DilutionAllocationSettings(
     BottleRange Intermediate, BottleRange Target, bool AllocateIntermediate, bool AllocateTarget,
     bool Confirmed, IReadOnlySet<string> Protected)
 {
+    // A snapshot of the open injection table, never part of a saved dilution sequence.
+    [JsonIgnore]
+    public IReadOnlySet<string> InjectionPositions { get; init; } = new HashSet<string>();
+
     public static DilutionAllocationSettings Default(InstrumentProfile profile)
     {
         var first = profile.Trays[0];
@@ -40,7 +45,14 @@ public sealed record BottleRequest(int Needed, int Assigned)
     public int Missing => Needed - Assigned;
 }
 
-public sealed record DilutionAllocationResult(BottleRequest Intermediate, BottleRequest Target);
+public sealed record DilutionAllocationResult(BottleRequest Intermediate, BottleRequest Target)
+{
+    // Counts before filling. Shared locations are present in both counts, but can only be assigned once.
+    public int AvailableIntermediate { get; init; }
+    public int AvailableTarget { get; init; }
+    public IReadOnlyList<int> MissingIntermediateRows { get; init; } = [];
+    public IReadOnlyList<int> MissingTargetRows { get; init; } = [];
+}
 
 public sealed class DilutionBottleAllocator(InstrumentProfile profile)
 {
@@ -57,7 +69,7 @@ public sealed class DilutionBottleAllocator(InstrumentProfile profile)
     public void ClearUnusedIntermediates(IEnumerable<DilutionRow> rows)
     {
         foreach (var row in rows.Where(row => row.Intermediate.Length != 0 &&
-                     GetLevel(row.Factor, out _) != DilutionLevel.Double))
+                     GetLevel(row.Factor, out _) == DilutionLevel.Single))
             row.Assign(DilutionPosition.Intermediate, "");
     }
 
@@ -70,7 +82,7 @@ public sealed class DilutionBottleAllocator(InstrumentProfile profile)
             indexes.Add(row, indexes.Count);
             Add(row, DilutionPosition.Source, row.Source);
             Add(row, DilutionPosition.Destination, row.Destination);
-            if (GetLevel(row.Factor, out _) == DilutionLevel.Double)
+            if (GetLevel(row.Factor, out _) != DilutionLevel.Single)
                 Add(row, DilutionPosition.Intermediate, row.Intermediate);
         }
         return new(uses, indexes, protectedPositions);
@@ -82,61 +94,123 @@ public sealed class DilutionBottleAllocator(InstrumentProfile profile)
         }
     }
 
-    public DilutionAllocationResult Allocate(IReadOnlyList<DilutionRow> rows, DilutionAllocationSettings settings,
-        bool reassign = false, IReadOnlySet<DilutionRow>? onlyRows = null)
-    {
-        bool CanChange(DilutionRow row, DilutionPosition field) => settings.Confirmed &&
-            (onlyRows is null || onlyRows.Contains(row)) &&
-            (field == DilutionPosition.Intermediate ? settings.AllocateIntermediate : settings.AllocateTarget);
+    public bool IsReferencedTarget(IReadOnlyList<DilutionRow> rows, DilutionRow row) =>
+        profile.ResolvePosition(row.Destination) is { } target &&
+        IsSourceOfAnotherRow(rows, row, target);
 
-        var occupied = new HashSet<string>(settings.Protected);
-        var occupancy = Scan(rows, settings.Protected);
-        var existing = occupancy.Uses;
-        bool IsAutomatic(BottleUse use) => CanChange(use.Row, use.Field) && use.Field switch
+    private static bool IsSourceOfAnotherRow(IReadOnlyList<DilutionRow> rows, DilutionRow row, string position) =>
+        rows.Any(other => !ReferenceEquals(row, other) &&
+            position.Equals(other.Source.Trim(), StringComparison.OrdinalIgnoreCase));
+
+    public DilutionAllocationResult GetAvailability(IReadOnlyList<DilutionRow> rows,
+        DilutionAllocationSettings settings) =>
+        Plan(rows, settings with { Confirmed = true }, reassign: false, onlyRows: null, apply: false);
+
+    public DilutionAllocationResult Allocate(IReadOnlyList<DilutionRow> rows, DilutionAllocationSettings settings,
+        bool reassign = false, IReadOnlySet<DilutionRow>? onlyRows = null) =>
+        Plan(rows, settings, reassign, onlyRows, apply: true);
+
+    private readonly record struct Request(DilutionRow Row, int Number, DilutionPosition Field, string? Original);
+
+    private DilutionAllocationResult Plan(IReadOnlyList<DilutionRow> rows, DilutionAllocationSettings settings,
+        bool reassign, IReadOnlySet<DilutionRow>? onlyRows, bool apply)
+    {
+        var injections = settings.InjectionPositions.Select(profile.ResolvePosition).OfType<string>().ToHashSet();
+        var requests = new List<Request>();
+        for (var i = 0; i < rows.Count; i++)
         {
-            DilutionPosition.Intermediate => use.Row.IntermediateAssignment == BottleAssignment.Automatic,
-            DilutionPosition.Destination => use.Row.DestinationAssignment == BottleAssignment.Automatic,
-            _ => false
+            var row = rows[i];
+            if (!settings.Confirmed || !row.Enabled || onlyRows is not null && !onlyRows.Contains(row))
+                continue;
+            var level = GetLevel(row.Factor, out _);
+            if (level == DilutionLevel.Double && settings.AllocateIntermediate)
+                Consider(DilutionPosition.Intermediate, row.Intermediate, row.IntermediateAssignment);
+            if (settings.AllocateTarget && level is (DilutionLevel.Single or DilutionLevel.Double))
+                Consider(DilutionPosition.Destination, row.Destination, row.DestinationAssignment);
+
+            void Consider(DilutionPosition field, string value, BottleAssignment assignment)
+            {
+                if (string.IsNullOrWhiteSpace(value))
+                    requests.Add(new(row, i + 1, field, null));
+                else if (reassign && assignment == BottleAssignment.Automatic &&
+                         profile.ResolvePosition(value) is { } position &&
+                         !injections.Contains(position) && !IsSourceOfAnotherRow(rows, row, position))
+                    requests.Add(new(row, i + 1, field, position));
+            }
+        }
+
+        // A source still refers to its upstream target even if either row is unchecked or invalid.
+        // Reserve all fixed cells, including manual cells which conflict with a movable one.
+        var moving = requests.Where(r => r.Original is not null).Select(r => (r.Row, r.Field)).ToHashSet();
+        var occupied = new HashSet<string>(settings.Protected);
+        occupied.UnionWith(injections);
+        foreach (var use in Scan(rows, settings.Protected).Uses)
+            if (!moving.Contains((use.Row, use.Field)))
+                occupied.Add(use.Position);
+
+        var middle = settings.Intermediate.Positions(profile).Where(p => !occupied.Contains(p)).ToArray();
+        var targets = settings.Target.Positions(profile).Where(p => !occupied.Contains(p)).ToArray();
+        var shared = settings.AllocateIntermediate && settings.AllocateTarget
+            ? middle.Intersect(targets).ToHashSet() : [];
+        // Stable ordering preserves the selected direction within each group.
+        var middleOrder = middle.OrderBy(shared.Contains).ToArray();
+        var targetOrder = targets.OrderBy(shared.Contains).ToArray();
+        var order = requests.OrderByDescending(r => r.Original is not null).ToArray();
+        var assignments = new Dictionary<Request, string>();
+        var retained = new Dictionary<Request, string>();
+        bool retry;
+        do
+        {
+            assignments.Clear();
+            retry = false;
+            var used = new HashSet<string>(occupied);
+            var freeMiddle = new Queue<string>(middleOrder);
+            var freeTargets = new Queue<string>(targetOrder);
+            foreach (var request in order)
+            {
+                if (retained.ContainsKey(request)) continue;
+                var free = request.Field == DilutionPosition.Intermediate ? freeMiddle : freeTargets;
+                while (free.Count > 0 && used.Contains(free.Peek()))
+                    free.Dequeue();
+                if (free.TryDequeue(out var position))
+                {
+                    used.Add(position);
+                    assignments.Add(request, position);
+                }
+                else if (request.Original is { } original && occupied.Add(original))
+                {
+                    // A different request may have taken the old position. Reserve it and replan
+                    // before applying anything. Each retry fixes at least one additional cell.
+                    retained.Add(request, original);
+                    retry = true;
+                }
+            }
+        } while (retry);
+
+        // A retained bottle already in its own zone still satisfies that row.
+        foreach (var (request, original) in retained)
+            if ((request.Field == DilutionPosition.Intermediate ? middle : targets).Contains(original))
+                assignments.Add(request, original);
+
+        if (apply)
+            foreach (var (request, position) in assignments)
+                if (position != request.Original)
+                    request.Row.Assign(request.Field, position, BottleAssignment.Automatic);
+
+        var middleCount = requests.Count(r => r.Field == DilutionPosition.Intermediate);
+        var targetCount = requests.Count - middleCount;
+        var missingMiddle = Missing(DilutionPosition.Intermediate);
+        var missingTarget = Missing(DilutionPosition.Destination);
+        return new(new(middleCount, middleCount - missingMiddle.Length), new(targetCount, targetCount - missingTarget.Length))
+        {
+            AvailableIntermediate = middle.Length,
+            AvailableTarget = targets.Length,
+            MissingIntermediateRows = missingMiddle,
+            MissingTargetRows = missingTarget
         };
 
-        var fixedUses = existing.Where(use => !IsAutomatic(use)).ToLookup(use => use.Position);
-        occupied.UnionWith(fixedUses.Select(group => group.Key));
-        var retained = new HashSet<string>();
-        foreach (var use in existing.Where(IsAutomatic))
-        {
-            var dependencies = fixedUses[use.Position].ToArray();
-            var feedsCascade = use.Field == DilutionPosition.Destination && dependencies.Length > 0 &&
-                dependencies.All(other => occupancy.IsCascade(use.Row, use.Field, other));
-            var available = !occupied.Contains(use.Position) || (feedsCascade && !settings.Protected.Contains(use.Position));
-            if (!available || (reassign && !feedsCascade) || !retained.Add(use.Position))
-                use.Row.Assign(use.Field, "");
-            else
-                occupied.Add(use.Position);
-        }
-
-        var twoStage = rows.Where(row => GetLevel(row.Factor, out _) == DilutionLevel.Double);
-        var active = rows.Where(row => GetLevel(row.Factor, out _) is DilutionLevel.Single or DilutionLevel.Double);
-        var middle = twoStage.Where(row => string.IsNullOrWhiteSpace(row.Intermediate)).ToArray();
-        var targets = active.Where(row => string.IsNullOrWhiteSpace(row.Destination)).ToArray();
-        return new(
-            Fill(middle, DilutionPosition.Intermediate, settings.Intermediate),
-            Fill(targets, DilutionPosition.Destination, settings.Target));
-
-        BottleRequest Fill(DilutionRow[] missing, DilutionPosition field, BottleRange range)
-        {
-            var requested = missing.Where(row => CanChange(row, field)).ToArray();
-            using var available = range.Positions(profile).Where(position => !occupied.Contains(position)).GetEnumerator();
-            var count = 0;
-            foreach (var row in requested)
-            {
-                if (!available.MoveNext())
-                    break;
-                row.Assign(field, available.Current, BottleAssignment.Automatic);
-                occupied.Add(available.Current);
-                count++;
-            }
-            return new(requested.Length, count);
-        }
+        int[] Missing(DilutionPosition field) => requests
+            .Where(r => r.Field == field && !assignments.ContainsKey(r)).Select(r => r.Number).ToArray();
     }
 }
 
@@ -177,6 +251,9 @@ public sealed class DilutionOccupancy
                 continue;
             if (IsCascade(row, field, use))
                 continue;
+            if (field == DilutionPosition.Source && use.Field == DilutionPosition.Destination &&
+                _indexes[use.Row] < _indexes[row] && row.Enabled && !use.Row.Enabled)
+                return $"母液瓶 {position} 依赖未勾选的第 {_indexes[use.Row] + 1} 行。请勾选上游任务或重新指定母液瓶。";
             return $"{position} 与第 {_indexes[use.Row] + 1} 行的{FieldName(use.Field)}冲突";
         }
         return null;

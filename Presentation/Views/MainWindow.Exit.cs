@@ -60,7 +60,7 @@ public partial class MainWindow
                 notices.Add("当前单元格的编辑尚未提交。");
             if (changes.Count > 0)
                 notices.Add($"未保存的修改：{string.Join("、", changes)}。");
-            notices.Add("确定要退出离子色谱进样工作台吗？");
+            notices.Add($"确定要退出{Title}吗？");
 
             var actions = new List<ConfirmationAction>
             {

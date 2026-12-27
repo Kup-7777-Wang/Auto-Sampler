@@ -152,11 +152,171 @@ Verify("手动位置优先，重新分配只移动自动瓶位", () =>
 Verify("共享区间的中间瓶和目标瓶互斥", () =>
 {
     var row = Row(1, "500", target: "");
-    var settings = confirmed with { AllocateTarget = true, Target = new("L-79", "L-80", true) };
+    var both = new BottleRange("L-79", "L-80", true);
+    var settings = confirmed with { AllocateTarget = true, Intermediate = both, Target = both };
     allocator.Allocate([row], settings);
     Equal("L-80", row.Intermediate);
     Equal("L-79", row.Destination);
     Equal(BottleAssignment.Automatic, row.DestinationAssignment);
+});
+
+Verify("错误或空倍数保留手动中间瓶，其他行不能占用", () =>
+{
+    var manual = Row(1, "200", middle: "L-70");
+    foreach (var factor in new[] { "20000", "" })
+    {
+        manual.Factor = factor;
+        var next = Row(2, "200");
+        allocator.ClearUnusedIntermediates([manual]);
+        var result = allocator.Allocate([manual, next], confirmed with { Intermediate = new("L-70", "L-70", true) });
+        Equal("L-70", manual.Intermediate);
+        Equal("", next.Intermediate);
+        True(result.MissingIntermediateRows.SequenceEqual([2]));
+    }
+    manual.Factor = "200";
+    allocator.Allocate([manual], confirmed);
+    Equal("L-70", manual.Intermediate);
+    Equal(BottleAssignment.Manual, manual.IntermediateAssignment);
+    True(planner.Create([manual], clear).IsComplete);
+});
+
+Verify("普通分配只补空缺，冲突的旧自动位置等待人工处理或明确重排", () =>
+{
+    var first = Row(1, "200");
+    first.Assign(DilutionPosition.Intermediate, "L-80", BottleAssignment.Automatic);
+    var manual = Row(2, "200", middle: "L-80");
+    var blank = Row(3, "200");
+    var result = allocator.Allocate([first, manual, blank], confirmed);
+    Equal(new BottleRequest(1, 1), result.Intermediate);
+    Equal("L-80", first.Intermediate);
+    Equal("L-79", blank.Intermediate);
+    True(!planner.Create([first, manual, blank], clear).IsComplete);
+});
+
+Verify("取消上游或保护上游目标，再分配和编辑时都不能切断级联", () =>
+{
+    var first = Row(1, "10");
+    first.Assign(DilutionPosition.Destination, "R-1", BottleAssignment.Automatic);
+    var second = Row(2, "10", source: " r-1 ", target: "R-3");
+    DilutionRow[] rows = [first, second];
+    True(allocator.IsReferencedTarget(rows, first));
+    True(planner.Create(rows, clear).IsComplete);
+    foreach (var enabled in new[] { false, true })
+    {
+        first.Enabled = enabled;
+        var settings = confirmed with { AllocateTarget = true, Target = new("R-2", "R-4", false),
+            Protected = enabled ? new HashSet<string> { "R-1" } : clear };
+        first.Factor = "15";
+        allocator.Allocate(rows, settings, onlyRows: new HashSet<DilutionRow> { first });
+        foreach (var reassign in new[] { false, true })
+        {
+            allocator.Allocate(rows, settings, reassign);
+            Equal("R-1", first.Destination);
+            True(!planner.Create(rows, settings.Protected).IsComplete);
+        }
+    }
+    second.Enabled = false;
+    allocator.Allocate(rows, confirmed with { AllocateTarget = true, Target = new("R-4", "R-4", false) }, reassign: true);
+    Equal("R-1", first.Destination);
+});
+
+Verify("未勾选行不领取新瓶，已有自动位置重排时也保留", () =>
+{
+    var inactive = Row(1, "200", target: "");
+    inactive.Enabled = false;
+    var active = Row(2, "200", target: "");
+    var settings = confirmed with { AllocateTarget = true, Intermediate = new("L-80", "L-80", false),
+        Target = new("R-1", "R-1", false) };
+    var result = allocator.Allocate([inactive, active], settings);
+    Equal(new BottleRequest(1, 1), result.Target);
+    Equal("", inactive.Intermediate);
+    Equal("", inactive.Destination);
+    Equal("R-1", active.Destination);
+    Equal("L-80", active.Intermediate);
+    active.Enabled = false;
+    inactive.Enabled = true;
+    result = allocator.Allocate([inactive, active], settings, reassign: true);
+    Equal("R-1", active.Destination);
+    Equal("L-80", active.Intermediate);
+    True(result.MissingIntermediateRows.SequenceEqual([1]) && result.MissingTargetRows.SequenceEqual([1]));
+});
+
+Verify("进样表占用避让且已引用的稀释目标不可自动迁移", () =>
+{
+    var other = Row(1, "200", target: "");
+    var existing = Row(2, "10", target: "");
+    existing.Assign(DilutionPosition.Destination, "R-1", BottleAssignment.Automatic);
+    var settings = confirmed with { AllocateTarget = true, Target = new("R-2", "R-4", false),
+        InjectionPositions = new HashSet<string> { "L-80", "R-1", "R-2" } };
+    allocator.Allocate([other, existing], settings, reassign: true);
+    Equal("R-1", existing.Destination);
+    Equal("L-79", other.Intermediate);
+    Equal("R-3", other.Destination);
+    True(!System.Text.Json.JsonSerializer.Serialize(settings).Contains("InjectionPositions"));
+});
+
+Verify("进样表或其他稀释行引用了中间瓶时，重排不得挪走该瓶掩盖冲突", () =>
+{
+    var first = Row(1, "200");
+    first.Assign(DilutionPosition.Intermediate, "L-80", BottleAssignment.Automatic);
+    var settings = confirmed with { Intermediate = new("L-70", "L-79", true) };
+    allocator.Allocate([first], settings with { InjectionPositions = new HashSet<string> { "L-80" } }, reassign: true);
+    Equal("L-80", first.Intermediate);
+    var second = Row(2, "10", source: " l-80 ");
+    allocator.Allocate([first, second], settings, reassign: true);
+    Equal("L-80", first.Intermediate);
+    True(!planner.Create([first, second], clear).IsComplete);
+});
+
+Verify("重叠区域先用独占瓶位，再按分配方向使用共享瓶位", () =>
+{
+    var first = Row(1, "200", target: "");
+    var settings = confirmed with { AllocateTarget = true, Intermediate = new("L-79", "L-80", true),
+        Target = new("L-80", "L-80", false) };
+    var stat = allocator.GetAvailability([first], settings with { Confirmed = false });
+    Equal(2, stat.AvailableIntermediate);
+    Equal(1, stat.AvailableTarget);
+    Equal(new BottleRequest(1, 1), stat.Intermediate);
+    Equal(new BottleRequest(1, 1), stat.Target);
+    Equal("", first.Intermediate);
+    Equal("", first.Destination);
+    allocator.Allocate([first], settings);
+    Equal("L-79", first.Intermediate);
+    Equal("L-80", first.Destination);
+    True(planner.Create([first], clear).IsComplete);
+});
+
+Verify("统计按分配开关、共享容量与当前行号计算缺口", () =>
+{
+    var first = Row(5, "200", target: "");
+    var second = Row(9, "200", target: "");
+    var settings = confirmed with { AllocateTarget = true, Intermediate = new("L-79", "L-80", true),
+        Target = new("L-79", "L-80", false) };
+    var stat = allocator.GetAvailability([first, second], settings with { AllocateTarget = false });
+    Equal(new BottleRequest(0, 0), stat.Target);
+    Equal(new BottleRequest(2, 2), stat.Intermediate);
+    stat = allocator.GetAvailability([first, second], settings);
+    True(stat.MissingIntermediateRows.SequenceEqual([2]));
+    True(stat.MissingTargetRows.SequenceEqual([2]));
+    var result = allocator.Allocate([first, second], settings);
+    True(result.MissingIntermediateRows.SequenceEqual(stat.MissingIntermediateRows));
+    True(result.MissingTargetRows.SequenceEqual(stat.MissingTargetRows));
+    Equal("L-80", first.Intermediate);
+    Equal("L-79", first.Destination);
+});
+
+Verify("重排遇空瓶不足保留原位，禁止将该原位再给其他行", () =>
+{
+    var first = Row(1, "10");
+    var second = Row(2, "10");
+    first.Assign(DilutionPosition.Destination, "R-6", BottleAssignment.Automatic);
+    second.Assign(DilutionPosition.Destination, "R-1", BottleAssignment.Automatic);
+    var result = allocator.Allocate([first, second], confirmed with { AllocateTarget = true,
+        Target = new("R-1", "R-1", false) }, reassign: true);
+    Equal("R-6", first.Destination);
+    Equal("R-1", second.Destination);
+    True(result.MissingTargetRows.SequenceEqual([1]));
+    True(planner.Create([first, second], clear).IsComplete);
 });
 
 Verify("重复中间瓶", () => Conflict(Row(1, "500", middle: "L-80"), Row(2, "500", middle: "L-80"), "L-80"));
@@ -189,7 +349,8 @@ Verify("允许前序目标作为母液，拒绝前向依赖，重排保护级联
     allocator.Allocate([first, second], confirmed with { AllocateTarget = true }, reassign: true);
     Equal("R-1", first.Destination);
     first.Enabled = false;
-    True(!planner.Create([first, second], clear).IsComplete);
+    var disabled = planner.Create([first, second], clear);
+    True(!disabled.IsComplete && disabled.Rows[second].SourceIssue?.Contains("未勾选的第 1 行") == true);
     first.Enabled = true;
     first.Factor = "";
     True(!planner.Create([first, second], clear).IsComplete);
@@ -300,6 +461,76 @@ Verify("粘贴预览只给变更行自动分配并避让既有瓶位", () =>
     Equal("R-8", result.Drafts[0].Destination);
     Equal("", rows[1].Intermediate);
     Equal("", rows[2].Intermediate);
+});
+
+Verify("批量添加默认避让进样表，显式共用时列出需确认的瓶位", () =>
+{
+    var settings = confirmed with { InjectionPositions = new HashSet<string> { "L-1", "L-80", "R-1" } };
+    var request = new DilutionBatchRequest("测试", 1, 1, "L-1", "R-1", "200", true, false, true);
+    var result = batch.Preview(request, [], settings);
+    True(result.CanApply);
+    var added = result.Rows.Single();
+    Equal("L-2", added.Source);
+    Equal("L-79", added.Intermediate);
+    Equal("R-2", added.Destination);
+    True(result.Notices.Any(n => n.Contains("L-1")) && result.Notices.Any(n => n.Contains("R-1")));
+    var shared = batch.Preview(request with { SkipOccupied = false }, [], settings);
+    True(shared.CanApply);
+    True(shared.SharedInjectionPositions.ToHashSet().SetEquals(["L-1", "R-1"]));
+});
+
+Verify("粘贴相同瓶号或空白瓶位保留原瓶位及自动分配标识", () =>
+{
+    var original = Row(1, "200");
+    original.Assign(DilutionPosition.Intermediate, "L-70", BottleAssignment.Automatic);
+    original.Assign(DilutionPosition.Destination, "R-3", BottleAssignment.Automatic);
+    foreach (var input in new[] { "L-1\t200\t l-70 \t r-3 ", "L-1\t200\t\t" })
+    {
+        var result = DilutionPastePlan.Prepare([original], 0, DilutionPaste.Parse(input), pasteColumns, allocator, confirmed);
+        True(result.Error is null);
+        var copy = result.Drafts.Single();
+        Equal("L-70", copy.Intermediate);
+        Equal("R-3", copy.Destination);
+        Equal(BottleAssignment.Automatic, copy.IntermediateAssignment);
+        Equal(BottleAssignment.Automatic, copy.DestinationAssignment);
+    }
+});
+
+Verify("粘贴前阻止改写仍有下游依赖的目标瓶", () =>
+{
+    var first = Row(1, "10");
+    var second = Row(2, "10", source: "R-1");
+    var changes = DilutionPaste.Parse("L-1\t10\tR-4");
+    var result = DilutionPastePlan.Prepare([first, second], 0, changes, pasteColumns, allocator, confirmed);
+    True(result.Error is not null);
+    Equal("R-1", first.Destination);
+    Equal("R-1", second.Source);
+});
+
+Verify("同步粘贴可调整级联，进样仍引用旧目标时拦截并保留原表", () =>
+{
+    var first = Row(1, "10");
+    var second = Row(2, "10", source: "R-1");
+    var changes = DilutionPaste.Parse("L-1\t10\tR-4\nR-4\t10\tR-2");
+    var plan = DilutionPastePlan.Prepare([first, second], 0, changes, pasteColumns, allocator, confirmed);
+    True(plan.Error is null && planner.Create(plan.Drafts, clear).IsComplete);
+    Equal("R-4", plan.Drafts[0].Destination);
+    Equal("R-4", plan.Drafts[1].Source);
+    var shared = confirmed with { InjectionPositions = new HashSet<string> { "R-1" } };
+    var refused = DilutionPastePlan.Prepare([first, second], 0, changes, pasteColumns, allocator, shared);
+    True(refused.Error?.Contains("进样表") == true && refused.Drafts.Count == 0);
+    Equal("R-1", first.Destination);
+    Equal("R-1", second.Source);
+});
+
+Verify("粘贴手动目标提示跨表引用，自动中间瓶避让进样表", () =>
+{
+    var settings = confirmed with { InjectionPositions = new HashSet<string> { "L-80", "R-1" } };
+    var lines = DilutionPaste.Parse("L-1\t200\tR-1");
+    var result = DilutionPastePlan.Prepare([], 0, lines, pasteColumns, allocator, settings);
+    True(result.Error is null);
+    Equal("L-79", result.Drafts.Single().Intermediate);
+    True(result.Notices.Any(n => n.Contains("R-1")));
 });
 
 Verify("全批用量按勾选任务合并同一母液并单列二级取液", () =>

@@ -87,6 +87,11 @@ static Task Payload()
     Check(BinaryPrimitives.ReadSingleLittleEndian(bytes.AsSpan(1)) == 0.75f &&
         BinaryPrimitives.ReadSingleLittleEndian(bytes.AsSpan(5)) == 25.5f, "little endian µL");
     Check(bytes.AsSpan(9, 4).SequenceEqual(new byte[4]), "reserved bytes were not zero");
+    foreach (var wash in Enum.GetValues<WashMode>())
+    {
+        var edited = request with { Method = request.Method with { Wash = wash, WashVolume = 125.5m } };
+        Check(bytes.SequenceEqual(As160Device.SingleInjectionData(edited)), "saved wash settings must not change the single-channel command");
+    }
     foreach (var (mode, code) in new[] { (InjectionMode.Partial, 1), (InjectionMode.Lossless, 2) })
     {
         var other = As160Device.SingleInjectionData(request with
@@ -399,6 +404,14 @@ static Task CopySequenceRows()
         dilutionCopy.DestinationAssignment == BottleAssignment.Manual &&
         dilutionCopy.IntermediateAssignment == BottleAssignment.Manual,
         "copied vial positions should stay as entered");
+    var fresh = dilution.CopyForNewBottles();
+    Check(fresh.Source == dilution.Source && fresh.Factor == dilution.Factor &&
+        fresh.Name == dilution.Name && fresh.Enabled == dilution.Enabled &&
+        fresh.Intermediate == "" && fresh.Destination == "" && fresh.Status == "待处理",
+        "a new dilution must not reuse the original output bottles");
+    Check(dilution.Intermediate == "R-5" && dilution.Destination == "R-6" &&
+        dilution.DestinationAssignment == BottleAssignment.Automatic,
+        "copying must leave the original bottles intact");
     return Task.CompletedTask;
 }
 

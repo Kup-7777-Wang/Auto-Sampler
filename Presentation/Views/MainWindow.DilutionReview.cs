@@ -31,6 +31,13 @@ public partial class MainWindow
             Line("请先勾选稀释任务。", "Muted");
             return;
         }
+        var shared = SharedBottleNotices();
+        if (shared.Length > 0)
+        {
+            Line("与进样表共用的瓶位", "Warning", true);
+            foreach (var notice in shared) Line(notice.Label, "Warning");
+            if (beforeRun) Line("请在清单末尾勾选共用瓶位核对项。", "Warning");
+        }
         if (!_dilutionCalculated)
         {
             Line("待计算", "Warning", true);
@@ -52,15 +59,6 @@ public partial class MainWindow
         Line($"目标瓶 {targets.Count} 只　{string.Join("、", Profile.Positions.Where(targets.Contains))}");
         if (middle.Count > 0)
             Line($"中间瓶 {middle.Count} 只　{string.Join("、", Profile.Positions.Where(middle.Contains))}");
-
-        if (beforeRun)
-        {
-            var used = plan.Usage.Select(u => u.Position).Concat(outputs).ToHashSet();
-            var common = Injections.Select(i => Profile.ResolvePosition(i.Position)).OfType<string>()
-                .Where(used.Contains).Distinct().ToArray();
-            if (common.Length > 0)
-                Line($"进样表也引用了 {string.Join("、", common)}，请确认用途、批次和装瓶顺序。", "Warning", true);
-        }
 
         Line("原始母液", "Navy", true);
         Line($"每瓶可用量按 {Profile.SourceCapacity:0.#} µL 估算，非实测余量。", "Muted");
@@ -105,8 +103,24 @@ public partial class MainWindow
         ShowBatchUsage(panel, plan, beforeRun: true);
         var dialog = ReviewDialog("开始稀释前核对", panel);
         var cancel = dialog.AddAction("返回检查", cancel: true);
-        dialog.AddAction("已核对，开始稀释", WorkbenchDialogTone.Primary).Click += (_, _) => dialog.Accept();
+        var start = dialog.AddAction("已核对，开始稀释", WorkbenchDialogTone.Primary);
+        if (SharedBottleNotices().Length > 0)
+            RequireSharedBottleCheck(panel, start);
+        start.Click += (_, _) => dialog.Accept();
         return dialog.ShowWithShade(cancel) == true;
+    }
+
+    private static void RequireSharedBottleCheck(StackPanel panel, Button submit)
+    {
+        var check = new CheckBox
+        {
+            Content = new TextBlock { Text = "我已核对共用瓶位的用途、实际装瓶和操作顺序", TextWrapping = TextWrapping.Wrap },
+            Margin = new Thickness(0, 12, 0, 4)
+        };
+        submit.IsEnabled = false;
+        check.Checked += (_, _) => submit.IsEnabled = true;
+        check.Unchecked += (_, _) => submit.IsEnabled = false;
+        panel.Children.Add(check);
     }
 
     private bool ConfirmDilutionAllocation((DilutionRow Original, DilutionRow Draft)[] changes,
@@ -115,16 +129,35 @@ public partial class MainWindow
         var panel = new StackPanel();
         var dialog = ReviewDialog(reassign ? "核对重新分配的瓶位" : "核对自动分配的瓶位", panel);
         panel.Children.Add(ReviewText($"将更新 {changes.Length} 行。请确认新分配的瓶位均已放置空瓶。", "Navy", true));
+        panel.Children.Add(ReviewText(reassign
+            ? "先保留手动锁定、未勾选和被引用的瓶位，再重排其余自动瓶位并补空。"
+            : "只补齐勾选行的空缺，不移动已有瓶位。", "Muted"));
+        var settings = CurrentAllocationSettings();
+        var skipped = settings.Intermediate.Positions(Profile).Where(_ => settings.AllocateIntermediate)
+            .Concat(settings.Target.Positions(Profile).Where(_ => settings.AllocateTarget))
+            .Where(settings.InjectionPositions.Contains).Distinct().ToArray();
+        if (skipped.Length > 0)
+            panel.Children.Add(ReviewText($"进样表已引用，跳过 {string.Join("、", skipped)}。", "Muted"));
+        foreach (var notice in SharedBottleNotices())
+            panel.Children.Add(ReviewText(notice.Label, "Warning"));
+        if (reassign)
+        {
+            foreach (var row in Dilutions.Where(r => r.Enabled &&
+                         r.DestinationAssignment == BottleAssignment.Automatic && IsReferencedTarget(r)))
+                panel.Children.Add(ReviewText($"第 {row.Number} 行目标瓶 {row.Destination} 已被用作母液，保留原位。", "Muted"));
+        }
         if (AllocationShortage(result) is { } shortage)
             panel.Children.Add(ReviewText($"{shortage}。可先应用下列结果，缺少的瓶位仍需补齐。", "Warning", true));
         foreach (var (original, draft) in changes)
         {
-            static string Position(string value) => string.IsNullOrWhiteSpace(value) ? "空" : value;
+            static string Change(string title, string oldValue, string newValue) =>
+                string.IsNullOrWhiteSpace(oldValue) ? $"{title} 空 → {newValue}（补齐）"
+                    : $"{title} {oldValue} → {newValue}（重排）";
             var updated = new List<string>();
             if (original.Intermediate != draft.Intermediate)
-                updated.Add($"中间瓶 {Position(original.Intermediate)} → {Position(draft.Intermediate)}");
+                updated.Add(Change("中间瓶", original.Intermediate, draft.Intermediate));
             if (original.Destination != draft.Destination)
-                updated.Add($"目标瓶 {Position(original.Destination)} → {Position(draft.Destination)}");
+                updated.Add(Change("目标瓶", original.Destination, draft.Destination));
             var selected = original.Enabled ? "" : "（未勾选）";
             panel.Children.Add(ReviewText($"第 {original.Number} 行{selected}　{original.Name}　{string.Join("　", updated)}"));
         }
@@ -136,7 +169,7 @@ public partial class MainWindow
     private DilutionPastePlan? ConfirmDilutionPaste(int start, IReadOnlyList<string[]> lines, string[] columns)
     {
         DilutionPastePlan Prepare(bool middle) =>
-            DilutionPastePlan.Prepare(Dilutions, start, lines, columns, _dilutionBottles, _dilutionSettings, middle);
+            DilutionPastePlan.Prepare(Dilutions, start, lines, columns, _dilutionBottles, CurrentAllocationSettings(), middle);
 
         var plan = Prepare(false);
         var panel = new StackPanel();
@@ -179,6 +212,8 @@ public partial class MainWindow
             var mapping = plan.Fields.Select((field, i) =>
                 $"{i + 1} → {Label(field)}{(DilutionPaste.IsEditable(field) ? "" : "（只读，不写入）")}");
             details.Children.Add(ReviewText(string.Join("　", mapping), "Navy", true));
+            foreach (var notice in plan.Notices)
+                details.Children.Add(ReviewText(notice, "Warning", true));
             details.Children.Add(ReviewText($"第 {start + 1} 至 {start + lines.Count} 行，共 {lines.Count} 行。确认后将按以下预览覆盖或新增。", "Muted"));
             for (var i = 0; i < plan.Drafts.Count; i++)
             {
