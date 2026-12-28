@@ -192,9 +192,12 @@ internal sealed partial class As160Device
             eject ? "出仓" : "进仓", token);
 
     public Task CleanAsync(string cycles, string volume, bool channelB, CancellationToken token) =>
-        RunDiagnosticMotionAsync(0x0002, As160Parameter.EncodeFloats(
-            As160Parameter.ParseFloat(cycles, "清洗次数", positive: true),
-            As160Parameter.ParseFloat(volume, "单次体积", positive: true), channelB ? 1 : 0), 2, "清洗", token);
+        WashAsync(As160Parameter.ParseFloat(cycles, "清洗次数", positive: true),
+            As160Parameter.ParseFloat(volume, "单次体积", positive: true), channelB, "清洗", token);
+
+    private Task WashAsync(float cycles, float volume, bool channelB, string label, CancellationToken token) =>
+        RunDiagnosticMotionAsync(0x0002, As160Parameter.EncodeFloats(cycles, volume, channelB ? 1 : 0),
+            WashResult, label, token);
 
     public Task DrawAsync(string volume, CancellationToken token) =>
         RunDiagnosticMotionAsync(0x0014,

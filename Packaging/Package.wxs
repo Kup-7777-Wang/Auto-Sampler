@@ -4,6 +4,11 @@
     <MajorUpgrade Schedule="afterInstallInitialize" DowngradeErrorMessage="本机已安装较新的 $(var.Product) 版本。"/>
     <MediaTemplate EmbedCab="yes" CompressionLevel="high"/>
     <Property Id="ARPNOMODIFY" Value="1"/>
+    <Property Id="INSTALLFOLDER" Secure="yes"/>
+    <Property Id="AS160_FROM_BUNDLE" Secure="yes"/>
+    <Launch Condition="Installed OR NOT AS160_FROM_BUNDLE OR (INSTALLFOLDER &gt;&lt; &quot;:\&quot; OR INSTALLFOLDER &lt;&lt; &quot;\\&quot;)"
+            Message="请输入完整的安装路径或点击「浏览…」选择文件夹。"/>
+    <SetProperty Id="ARPINSTALLLOCATION" Value="[INSTALLFOLDER]" After="CostFinalize" Sequence="execute" />
     <Icon Id="AS160.ico" SourceFile="$(var.Icon)"/>
     <Property Id="ARPPRODUCTICON" Value="AS160.ico"/>
     <StandardDirectory Id="LocalAppDataFolder">

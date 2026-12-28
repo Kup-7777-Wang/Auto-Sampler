@@ -16,9 +16,17 @@ var fixtures = new (string Name, Func<Task> Test)[]
 {
     ("文档示例、保留字节转义、粘包、拆包和错误帧恢复", Framing),
     ("单通道三种模式、µL、左右盘和固件默认后洗", Payload),
+    ("进样批量添加与前洗校验", InjectionBatchChecks.RunAsync),
     ("版本查询 SN、等待自检和状态过期", Handshake),
     ("连接后自动查询版本并等待设备就绪", Initialize),
+    ("自动识别逐口监听，跳过占用、无效状态和错 SN，锁定后等新空闲", AutoIdentify),
+    ("串口枚举异常及热插拔，控制重试频率，兼容缺少触发板版本", AutoHotPlug),
+    ("自动识别优先上次串口，取消监听或版本查询时释放端口", AutoCancel),
     ("跑谱图和 SKS 双确认、清洗/空闲后才执行下一针", Sequence),
+    ("四种洗针模式逐针执行，前洗和固件后洗各自核对 SN、结果和空闲", PreWashSequence),
+    ("前洗体积、进样量和瓶号在首次设备动作前校验，兼容旧方法读取", PreWashValidation),
+    ("前洗拒绝、失败、自检或超时均不进样、不重试、不派发下一针", PreWashFailure),
+    ("取消前洗时停止并恢复，前洗已完成时取消也不得进样", PreWashStop),
     ("误报跑谱图加设备异常不会开始采集", FalseNode),
     ("失败 ACK 停止派发，不重复发送", Rejected),
     ("清洗失败停在当前针并保留恢复状态", WashFailure),
@@ -106,6 +114,111 @@ static Task Payload()
         Task.FromResult(As160Device.SingleInjectionData(request with { Volume = 0 })));
 }
 
+static As160Discovery Discovery(Func<string[]> names, Func<string, IAs160Transport> open) =>
+    new(names, open, Limits() with { Query = TimeSpan.FromMilliseconds(600) },
+        TimeSpan.FromMilliseconds(240), TimeSpan.FromMilliseconds(50), TimeSpan.FromMinutes(1));
+
+static async Task AutoIdentify()
+{
+    var silent = new FakeSerial();
+    var wrong = new FakeSerial();
+    var actual = new FakeSerial();
+    var opened = new ConcurrentQueue<string>();
+    silent.Push(Status((As160State)99, 0));
+    silent.Push(Status(As160State.Idle, 9));
+    var damaged = Status(As160State.Idle, 0);
+    damaged[^3] ^= 1;
+    silent.Push(damaged);
+    wrong.Push(Status(As160State.SelfTest, 0));
+    actual.Push(Status(As160State.Idle, 0));
+
+    var discovery = Discovery(() => ["COM10", "COM3", "COM1", "COM2", "COM11", "com2"], port =>
+    {
+        opened.Enqueue(port);
+        return port switch
+        {
+            "COM1" => throw new UnauthorizedAccessException("port in use"),
+            "COM2" => silent,
+            "COM3" when silent.Disposed => wrong,
+            "COM10" when wrong.Disposed => actual,
+            _ => throw new Exception("unexpected or overlapping port probe")
+        };
+    });
+    using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(7));
+    var search = discovery.FindAsync(null, stop.Token);
+    var sn = await ExpectRequest(wrong, 0xBBBB, [0x20, 0x0E]);
+    wrong.Push(Reply((byte)(sn + 1), 0, 0xBBBB, [1, 2, 3]));
+    wrong.Push(Reply(sn, 0, 0xBBBB, [1, 2]));
+    wrong.Push(Reply(sn, 1, 0xBBBB, [1, 2, 3]));
+    var deviceSn = await ExpectRequest(actual, 0xBBBB, [0x20, 0x0E]);
+    actual.Push(Reply(deviceSn, 0, 0xBBBB, [2, 0, 3]));
+    var boardSn = await ExpectRequest(actual, 0xBBBB, [0x20, 0x0F]);
+    actual.Push(Reply(boardSn, 0, 0xBBBB, [1, 0, 0]));
+    await using var device = await search;
+    Check(silent.WriteCount == 0 && wrong.WriteCount == 1 && actual.WriteCount == 2, "non-protocol write or stray action");
+    Check(opened.SequenceEqual(["COM1", "COM2", "COM3", "COM10"]), "did not stop at the first identified port");
+    Check(device.Port == "COM10" && device.QueryVersion == new Version(2, 0, 3) &&
+        device.TriggerBoardVersion == "1.0.0" && !actual.Disposed, "wrong port or versions");
+    Check(device.StartProblem() is not null, "idle received before handshake allowed a run");
+    actual.Push(Status(As160State.SelfTest, 0));
+    await Until(() => device.FreshStatus?.State == As160State.SelfTest, "self-test indication");
+    Check(device.StartProblem() is not null, "self-test did not block motion");
+    actual.Push(Status(As160State.Idle, 0));
+    await Until(() => device.StartProblem() is null, "automatic connection ready");
+}
+
+static async Task AutoHotPlug()
+{
+    var attempts = 0;
+    var opens = 0;
+    var actual = new FakeSerial();
+    actual.Push(Status(As160State.SelfTest, 0));
+    var discovery = Discovery(() => Interlocked.Increment(ref attempts) switch
+    {
+        1 => throw new IOException("enumeration unavailable"),
+        2 => [],
+        3 => ["COM9"],
+        _ => ["COM9", "COM12"]
+    }, port =>
+    {
+        Interlocked.Increment(ref opens);
+        return port == "COM9" ? throw new IOException("unavailable") : actual;
+    });
+    using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+    var search = discovery.FindAsync(null, stop.Token);
+    var sn = await ExpectRequest(actual, 0xBBBB, [0x20, 0x0E]);
+    actual.Push(Reply(sn, 0, 0xBBBB, [1, 0, 0]));
+    actual.Push(Status(As160State.Idle, 0));
+    await ExpectRequest(actual, 0xBBBB, [0x20, 0x0F]);
+    await using var device = await search;
+    Check(device.Port == "COM12" && opens == 2 && device.TriggerBoardVersion is null &&
+        device.StartProblem() is null, "hot plug, cooldown, or optional trigger version");
+}
+
+static async Task AutoCancel()
+{
+    foreach (var waitForReply in new[] { false, true })
+    {
+        var serial = new FakeSerial();
+        var opened = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (waitForReply) serial.Push(Status(As160State.Idle, 0));
+        var discovery = Discovery(() => ["COM2", "COM10"], port =>
+        {
+            Check(port == "COM10", "last verified port lost priority");
+            opened.TrySetResult();
+            return serial;
+        });
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var search = discovery.FindAsync("COM10", stop.Token);
+        await opened.Task;
+        if (waitForReply)
+            await ExpectRequest(serial, 0xBBBB, [0x20, 0x0E]);
+        stop.Cancel();
+        await Throws<OperationCanceledException>(() => search);
+        Check(serial.Disposed && serial.WriteCount == (waitForReply ? 1 : 0), "port leaked after cancellation");
+    }
+}
+
 static async Task Handshake()
 {
     var serial = new FakeSerial();
@@ -180,6 +293,145 @@ static async Task Sequence()
     serial.Push(Status(As160State.Idle, 0));
     await run;
     Check(second.Status == "已完成" && !device.NeedsRecovery, "sequence never completed");
+}
+
+static InjectionRequest WithWash(WashMode wash, decimal volume = 125.5m)
+{
+    var request = Request();
+    return request with { Method = request.Method with { Wash = wash, WashVolume = volume } };
+}
+
+static async Task PreWashSequence()
+{
+    var serial = new FakeSerial();
+    await using var device = NewDevice(serial);
+    await Ready(device, serial);
+    var jobs = Enum.GetValues<WashMode>().Select(mode => new InjectionJob(new InjectionRow(), WithWash(mode), 0)).ToArray();
+    var run = new InjectionSequenceRunner(device).RunAsync(jobs, CancellationToken.None);
+    foreach (var job in jobs)
+    {
+        var preWash = job.Request.Method.Wash is WashMode.Before or WashMode.BeforeAndAfter;
+        byte washSn = 0;
+        if (preWash)
+        {
+            washSn = await ExpectRequest(serial, 0x0002, Convert.FromHexString("0000803F0000FB4200000000"));
+            Check(job.Row.Status == "进样前清洗" && job.Row.Progress == 0 && device.ValveSwitchTimestamp == 0,
+                "pre-wash entered acquisition");
+            var before = serial.WriteCount;
+            serial.Push(Status(As160State.Washing, 0));
+            serial.Push(Reply((byte)(washSn - 1), 0, 0, [0, 2]));
+            serial.Push(Reply(washSn, 0, 0, [0, 0xFE]));
+            serial.Push(Status(As160State.Idle, 0));
+            serial.Push(Reply(washSn, 0, 0, [0, 2]));
+            serial.Push(Status(As160State.Washing, 1));
+            await Until(() => device.Status is { State: As160State.Washing, Sks: 1 }, "pre-wash status");
+            await Task.Delay(30);
+            Check(job.Row.Status == "进样前清洗" && serial.WriteCount == before,
+                "wrong SN, ACK, or idle before the wash result allowed injection");
+            serial.Push(Status(As160State.Idle, 0));
+        }
+        var injectionSn = await ExpectRequest(serial, 0x0001, As160Device.SingleInjectionData(job.Request));
+        Check(injectionSn != washSn && job.Row.Status == "等待切阀", "wrong injection SN or stage");
+        serial.Push(Reply(injectionSn, 2, 0, [0, 0]));
+        serial.Push(Status(As160State.Injecting, 1));
+        await Until(() => job.Row.Status == "等待设备完成", "acquisition after the valve switch");
+        if (preWash)
+        {
+            serial.Push(Reply(washSn, 0, 0, [0, 2]));
+            serial.Push(Status(As160State.Idle, 0));
+            await Until(() => device.Status?.State == As160State.Idle, "idle before post-wash");
+            await Task.Delay(30);
+            Check(job.Row.Status == "等待设备完成", "late pre-wash result completed the firmware post-wash");
+        }
+        serial.Push(Reply(injectionSn, 0, 0, [0, 2]));
+        serial.Push(Status(As160State.Idle, 0));
+    }
+    await run;
+    Check(serial.WriteCount == 7 && jobs.All(job => job.Row.Status == "已完成") && !device.NeedsRecovery,
+        "expected one query, four injections and two independent pre-washes");
+}
+
+static async Task PreWashValidation()
+{
+    var serial = new FakeSerial();
+    await using var device = NewDevice(serial);
+    await Ready(device, serial);
+    foreach (var mode in new[] { WashMode.Before, WashMode.BeforeAndAfter })
+    {
+        var old = WithWash(mode, 0);
+        Check(old.Method.FindValidationError() is null && old.Method.PreWashError() is not null,
+            "legacy zero-volume methods must be readable but require correction before execution");
+        await Throws<ArgumentOutOfRangeException>(() => device.InjectUntilValveSwitchedAsync(old, CancellationToken.None));
+        await Throws<ArgumentOutOfRangeException>(() =>
+            device.InjectUntilValveSwitchedAsync(WithWash(mode, -1), CancellationToken.None));
+        await Throws<ArgumentOutOfRangeException>(() =>
+            device.InjectUntilValveSwitchedAsync(WithWash(mode) with { Volume = 0 }, CancellationToken.None));
+        await Throws<ArgumentException>(() =>
+            device.InjectUntilValveSwitchedAsync(WithWash(mode) with { Position = "R-81" }, CancellationToken.None));
+    }
+    Check(serial.WriteCount == 1 && !device.NeedsRecovery, "invalid injection triggered a physical action");
+
+    // The ordinary hardware entry point must also wash when called outside the sequence runner.
+    var direct = device.InjectUntilValveSwitchedAsync(WithWash(WashMode.Before, 10), CancellationToken.None);
+    var wash = await ExpectRequest(serial, 0x0002, Convert.FromHexString("0000803F0000204100000000"));
+    serial.Push(Reply(wash, 0, 0, [1, 0xFE]));
+    await Throws<InvalidOperationException>(() => direct);
+    Check(serial.WriteCount == 2 && !device.NeedsRecovery, "direct injection ignored pre-wash rejection");
+}
+
+static async Task PreWashFailure()
+{
+    foreach (var scenario in new[] { "rejected", "failed", "self-test", "no-result", "no-idle" })
+    {
+        var serial = new FakeSerial();
+        await using var device = NewDevice(serial, Limits() with { Completion = TimeSpan.FromMilliseconds(300) });
+        await Ready(device, serial);
+        var first = new InjectionRow();
+        var second = new InjectionRow();
+        var run = new InjectionSequenceRunner(device).RunAsync(
+            [new(first, WithWash(WashMode.Before), 0), new(second, Request(), 0)], CancellationToken.None);
+        var sn = CheckRequest(await serial.NextWrite(), 0x0002);
+        serial.Push(scenario switch
+        {
+            "rejected" => Reply(sn, 0, 0, [1, 0xFE]),
+            "failed" => Reply(sn, 0, 0, [1, 2]),
+            "self-test" => Status(As160State.SelfTest, 0),
+            "no-result" => Status(As160State.Idle, 0),
+            _ => Reply(sn, 0, 0, [0, 2]) // No subsequent Idle.
+        });
+        if (scenario is "no-result" or "no-idle")
+            await Throws<TimeoutException>(() => run);
+        else
+            await Throws<InvalidOperationException>(() => run);
+        Check(serial.WriteCount == 2 && first.Status == "进样前清洗" && first.Progress == 0,
+            $"{scenario}: attempted an injection or retried a wash");
+        Check(device.NeedsRecovery == (scenario != "rejected"), $"{scenario}: wrong pre-wash recovery state");
+    }
+}
+
+static async Task PreWashStop()
+{
+    var serial = new FakeSerial();
+    await using var device = NewDevice(serial);
+    await Ready(device, serial);
+    var request = WithWash(WashMode.BeforeAndAfter);
+    using var canceled = new CancellationTokenSource();
+    var run = new InjectionSequenceRunner(device).RunAsync([new(new InjectionRow(), request, 0)], canceled.Token);
+    CheckRequest(await serial.NextWrite(), 0x0002);
+    canceled.Cancel();
+    var stop = CheckRequest(await serial.NextWrite(), 0x000B);
+    serial.Push(Reply(stop, 0, 0, [0, 0xFE]));
+    serial.Push(Status(As160State.Idle, 0));
+    await Throws<OperationCanceledException>(() => run);
+    Check(!device.NeedsRecovery && serial.WriteCount == 3, "cancel during pre-wash must stop exactly once");
+
+    using var atBoundary = new CancellationTokenSource();
+    var direct = device.InjectUntilValveSwitchedAsync(request, atBoundary.Token, atBoundary.Cancel);
+    var wash = CheckRequest(await serial.NextWrite(), 0x0002);
+    serial.Push(Reply(wash, 0, 0, [0, 2]));
+    serial.Push(Status(As160State.Idle, 0));
+    await Throws<OperationCanceledException>(() => direct);
+    Check(!device.NeedsRecovery && serial.WriteCount == 4, "cancellation at the wash/injection boundary sent another command");
 }
 
 static async Task FalseNode()
@@ -898,6 +1150,7 @@ internal sealed class FakeSerial : IAs160Transport
     private int _writeCount;
     public int WriteCount => Volatile.Read(ref _writeCount);
     public volatile bool Broken;
+    public volatile bool Disposed;
 
     public void Push(byte[] bytes) => _receive.Add(bytes);
 
@@ -924,5 +1177,6 @@ internal sealed class FakeSerial : IAs160Transport
     {
         _receive.Dispose();
         _send.Writer.TryComplete();
+        Disposed = true;
     }
 }

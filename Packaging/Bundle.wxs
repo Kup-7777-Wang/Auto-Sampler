@@ -1,14 +1,17 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:bal="http://wixtoolset.org/schemas/v4/wxs/bal">
   <Bundle Name="$(var.Product)" Manufacturer="AS160" Version="$(var.Version).0"
           UpgradeCode="{B1911015-3152-4C44-B80F-DFBCB071BA25}" IconSourceFile="$(var.Icon)">
-    <Variable Name="InstallFolder" Type="formatted" Value="[LocalAppDataFolder]Programs\IonAutosampler-AS160" bal:Overridable="yes"/>
+    <Variable Name="InstallFolder" Type="formatted" Value="[LocalAppDataFolder]Programs\IonAutosampler-AS160"
+              Persisted="yes" bal:Overridable="yes"/>
     <BootstrapperApplication>
       <bal:WixStandardBootstrapperApplication Theme="hyperlinkLicense" LicenseUrl=""
+          ThemeFile="$(sys.SOURCEFILEDIR)AS160Theme.xml"
           LocalizationFile="$(sys.SOURCEFILEDIR)AS160-zh-CN.wxl" LogoFile="$(sys.SOURCEFILEDIR)AS160-64.png"
           LaunchTarget="[InstallFolder]\IonAutosampler.exe" LaunchWorkingFolder="[InstallFolder]"/>
     </BootstrapperApplication>
     <Chain>
       <MsiPackage SourceFile="$(var.Msi)" Compressed="yes" Visible="no">
+        <MsiProperty Name="AS160_FROM_BUNDLE" Value="1"/>
         <MsiProperty Name="INSTALLFOLDER" Value="[InstallFolder]"/>
       </MsiPackage>
     </Chain>

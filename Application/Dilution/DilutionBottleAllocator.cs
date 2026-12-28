@@ -36,7 +36,7 @@ public sealed record DilutionAllocationSettings(
         var last = profile.Trays[^1];
         return new(new($"{first.Label}-{Math.Max(1, first.Positions - 19)}", $"{first.Label}-{first.Positions}", true),
             new($"{last.Label}-1", $"{last.Label}-{last.Positions}", false),
-            true, false, false, new HashSet<string>());
+            true, true, false, new HashSet<string>());
     }
 }
 

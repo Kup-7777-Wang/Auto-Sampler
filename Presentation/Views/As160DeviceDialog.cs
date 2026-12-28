@@ -18,14 +18,21 @@ internal sealed class As160DeviceDialog
     private readonly WorkbenchDialog _dialog;
     private readonly Button _close;
     private readonly Button _connect;
+    private readonly Button _autoButton;
+    private readonly bool _allowAutomatic;
+    private readonly As160Discovery _serial;
+    private bool _automatic;
     private As160Device? _device;
     private Task? _operation;
     private bool _busy;
     private bool _connecting;
     private string? _connectionFailure;
 
-    private As160DeviceDialog(Window owner, As160Device? device, string? lastPort)
+    private As160DeviceDialog(Window owner, As160Device? device, string? lastPort, As160Discovery? discovery, bool automatic)
     {
+        _allowAutomatic = discovery is not null;
+        _serial = discovery ?? As160Discovery.ForSerialPorts();
+        _automatic = automatic;
         _device = device;
         _ports.Style = (Style)owner.FindResource("FormCombo");
         System.Windows.Automation.AutomationProperties.SetName(_ports, "AS160 串口");
@@ -48,9 +55,29 @@ internal sealed class As160DeviceDialog
         form.Children.Add(choices);
         form.Children.Add(card);
 
-        _dialog = new WorkbenchDialog(owner, "连接 AS160", "IconList", 440, form);
+        if (_allowAutomatic)
+        {
+            var hint = new TextBlock
+            {
+                Text = "自动连接会逐个识别串口，找到 AS160 后停止搜索。首次通信可能触发仪器自检。手动断开后会暂停自动连接。",
+                TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 10, 0, 0)
+            };
+            hint.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
+            form.Children.Add(hint);
+        }
+        _dialog = new WorkbenchDialog(owner, "连接 AS160", "IconList", 460, form);
         _close = _dialog.AddAction("返回", cancel: true);
-        _connect = _dialog.AddAction("连接", WorkbenchDialogTone.Primary);
+        _autoButton = _dialog.AddAction("自动连接");
+        _autoButton.Click += (_, _) =>
+        {
+            if (_busy || _device is not null || !_allowAutomatic) return;
+            _automatic = !_automatic;
+            if (_automatic)
+                _dialog.Accept();
+            else
+                RefreshPorts(_ports.SelectedItem as string);
+        };
+        _connect = _dialog.AddAction("手动连接", WorkbenchDialogTone.Primary);
         _connect.MinWidth = 94;
         _connect.Click += (_, _) => _operation = OperateAsync(ConnectAsync, connecting: true);
         _disconnect.Click += (_, _) => _operation = OperateAsync(_ => DisconnectAsync(), connecting: false);
@@ -59,9 +86,10 @@ internal sealed class As160DeviceDialog
         RefreshPorts(lastPort);
     }
 
-    public static async Task<As160Device?> ShowAsync(Window owner, As160Device? device, string? lastPort)
+    public static async Task<(As160Device? Device, bool Automatic)> ShowAsync(Window owner, As160Device? device,
+        string? lastPort, As160Discovery? discovery, bool automatic)
     {
-        var view = new As160DeviceDialog(owner, device, lastPort);
+        var view = new As160DeviceDialog(owner, device, lastPort, discovery, automatic);
         var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
         timer.Tick += (_, _) => view.UpdateStatus();
         timer.Start();
@@ -83,14 +111,14 @@ internal sealed class As160DeviceDialog
                 view._lifetime.Dispose();
             }
         }
-        return view._device;
+        return (view._device, view._automatic);
     }
 
     private void RefreshPorts(string? preferred)
     {
         try
         {
-            var ports = As160SerialPort.PortNames();
+            var ports = _serial.PortNames();
             preferred = _device?.Port ?? preferred;
             if (_device is { } device && !ports.Contains(device.Port, StringComparer.OrdinalIgnoreCase))
                 ports = [device.Port, .. ports];
@@ -100,8 +128,9 @@ internal sealed class As160DeviceDialog
                 ?? (ports.Length == 1 ? ports[0] : null);
             _notice.Text = ports.Length switch
             {
+                _ when _device is null && _automatic => "返回后继续自动搜索。也可选择串口，点击「手动连接」。",
                 0 => "未找到串口。接好通信线后点击「刷新」。",
-                _ when _device is null => "选择串口后点击「连接」。连接时仪器可能进行自检。",
+                _ when _device is null => "选择串口后点击「手动连接」。首次通信时仪器可能自检。",
                 _ => ""
             };
         }
@@ -118,6 +147,7 @@ internal sealed class As160DeviceDialog
             return;
 
         _busy = true;
+        _automatic = false;
         _connecting = connecting;
         _connectionFailure = null;
         _notice.Text = connecting ? "正在连接。若仪器正在自检，请等待完成。" : "";
@@ -158,7 +188,7 @@ internal sealed class As160DeviceDialog
                 _device = null;
         }
 
-        var transport = await Task.Run(() => new As160SerialPort(port), token);
+        var transport = await _serial.OpenAsync(port, token);
         var candidate = new As160Device(port, transport, As160Timeouts.Default, needsRecovery);
         try
         {
@@ -225,7 +255,10 @@ internal sealed class As160DeviceDialog
         _ports.IsEnabled = !_busy && device is null;
         _refresh.IsEnabled = !_busy && device is null;
         _connect.IsEnabled = !_busy && _ports.SelectedItem is string && (device is null || canReconnect);
-        _connect.Content = device is null ? "连接" : "重新连接";
+        _connect.Content = device is null ? "手动连接" : "重新连接";
+        _autoButton.Content = _automatic ? "暂停自动连接" : "自动连接";
+        _autoButton.IsEnabled = !_busy;
+        _autoButton.Visibility = _allowAutomatic && device is null ? Visibility.Visible : Visibility.Collapsed;
         _connect.Visibility = device is null || canReconnect ? Visibility.Visible : Visibility.Collapsed;
         _disconnect.Visibility = device is { NeedsRecovery: false, PendingParameterReview: null } ? Visibility.Visible : Visibility.Collapsed;
         _disconnect.IsEnabled = !_busy;

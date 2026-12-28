@@ -69,7 +69,7 @@ public partial class MainWindow
             sections.Add(Summary("中间瓶", available.Intermediate, available.AvailableIntermediate));
         if (settings.AllocateTarget)
             sections.Add(Summary("目标瓶", available.Target, available.AvailableTarget));
-        if (sections.Count > 0 && !settings.Confirmed) sections.Insert(0, "空瓶区待确认");
+        if (sections.Count > 0 && !settings.Confirmed) sections.Insert(0, "编辑时不自动补瓶");
         if (sharedCount > 0) sections.Add($"进样共用 {sharedCount} 处");
         DilutionCapacity.Visibility = sections.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
         DilutionCapacity.Text = string.Join("　", sections);

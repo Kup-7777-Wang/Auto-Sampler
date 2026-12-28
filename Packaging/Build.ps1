@@ -6,6 +6,15 @@ param(
     [string] $OutputDirectory = (Join-Path $PSScriptRoot '..\dist')
 )
 $ErrorActionPreference = 'Stop'
+# WixStdBA hides Install when it opens Progress. Starting on a theme-only
+# subpage would leave its labels and buttons over Progress and Success.
+$theme = [xml](Get-Content -LiteralPath "$PSScriptRoot\AS160Theme.xml" -Raw)
+$startButtons = $theme.SelectNodes("//*[local-name()='Button' and @Name='InstallButton']")
+if ($startButtons.Count -ne 1 -or $startButtons[0].ParentNode.LocalName -ne 'Page' -or
+    $startButtons[0].ParentNode.GetAttribute('Name') -ne 'Install') {
+    throw 'The single WixStdBA InstallButton must be on the Install page.'
+}
+
 $root = Split-Path $PSScriptRoot -Parent
 $project = Join-Path $root 'Autosampler.csproj'
 $props = ([xml](Get-Content -LiteralPath $project -Raw)).Project.PropertyGroup

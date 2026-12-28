@@ -31,7 +31,7 @@ public partial class MainWindow
         if (_runLogPath is null) return;
         var config = row switch
         {
-            InjectionRow { Method: { } m } r when action == "等待切阀" =>
+            InjectionRow { Method: { } m } r when action is "进样前清洗" or "等待切阀" =>
                 $"{r.Position}  进样量 {r.Volume} µL  {DescribeMethod(m)}  采集 {r.AcquisitionTime} min  方法 ID {m.Id}",
             InjectionRow r => r.Position,
             DilutionRow r when action == "开始稀释" => $"稀释 {r.Factor} 倍  母液 {r.Source}  中间瓶 {r.Intermediate}  目标瓶 {r.Destination}",
@@ -44,7 +44,7 @@ public partial class MainWindow
         try
         {
             Directory.CreateDirectory(LogDirectory);
-            var spacer = action is "等待切阀" or "开始稀释" or "结束" ? Environment.NewLine : "";
+            var spacer = action is "进样前清洗" or "等待切阀" or "开始稀释" or "结束" ? Environment.NewLine : "";
             File.AppendAllText(_runLogPath, spacer + line.ReplaceLineEndings(" ").TrimEnd() + Environment.NewLine);
         }
         catch (Exception error) when (IsFileError(error))

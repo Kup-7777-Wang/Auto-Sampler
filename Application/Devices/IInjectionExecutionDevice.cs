@@ -4,6 +4,7 @@ namespace Autosampler.Application.Devices;
 internal interface IInjectionExecutionDevice : IInjectionDevice
 {
     long ValveSwitchTimestamp { get; }
+    Task InjectUntilValveSwitchedAsync(InjectionRequest request, CancellationToken token, Action? preWashCompleted);
     Task WaitForInjectionCompletionAsync(CancellationToken token);
     Task StopAsync(CancellationToken token);
 }

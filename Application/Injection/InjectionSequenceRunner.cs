@@ -36,8 +36,16 @@ public sealed class InjectionSequenceRunner(IInjectionDevice device)
             token.ThrowIfCancellationRequested();
             var row = job.Row;
             recordAttempt?.Invoke(row);
-            row.Status = "等待切阀";
-            await device.InjectUntilValveSwitchedAsync(job.Request, token);
+            if (tracked is not null && job.Request.Method.RequiresPreWash)
+            {
+                row.Status = "进样前清洗";
+                await tracked.InjectUntilValveSwitchedAsync(job.Request, token, () => row.Status = "等待切阀");
+            }
+            else
+            {
+                row.Status = "等待切阀";
+                await device.InjectUntilValveSwitchedAsync(job.Request, token);
+            }
             token.ThrowIfCancellationRequested();
 
             var startedAt = tracked?.ValveSwitchTimestamp ?? Stopwatch.GetTimestamp();

@@ -123,49 +123,6 @@ public partial class MainWindow
         panel.Children.Add(check);
     }
 
-    private bool ConfirmDilutionAllocation((DilutionRow Original, DilutionRow Draft)[] changes,
-        DilutionAllocationResult result, bool reassign)
-    {
-        var panel = new StackPanel();
-        var dialog = ReviewDialog(reassign ? "核对重新分配的瓶位" : "核对自动分配的瓶位", panel);
-        panel.Children.Add(ReviewText($"将更新 {changes.Length} 行。请确认新分配的瓶位均已放置空瓶。", "Navy", true));
-        panel.Children.Add(ReviewText(reassign
-            ? "先保留手动锁定、未勾选和被引用的瓶位，再重排其余自动瓶位并补空。"
-            : "只补齐勾选行的空缺，不移动已有瓶位。", "Muted"));
-        var settings = CurrentAllocationSettings();
-        var skipped = settings.Intermediate.Positions(Profile).Where(_ => settings.AllocateIntermediate)
-            .Concat(settings.Target.Positions(Profile).Where(_ => settings.AllocateTarget))
-            .Where(settings.InjectionPositions.Contains).Distinct().ToArray();
-        if (skipped.Length > 0)
-            panel.Children.Add(ReviewText($"进样表已引用，跳过 {string.Join("、", skipped)}。", "Muted"));
-        foreach (var notice in SharedBottleNotices())
-            panel.Children.Add(ReviewText(notice.Label, "Warning"));
-        if (reassign)
-        {
-            foreach (var row in Dilutions.Where(r => r.Enabled &&
-                         r.DestinationAssignment == BottleAssignment.Automatic && IsReferencedTarget(r)))
-                panel.Children.Add(ReviewText($"第 {row.Number} 行目标瓶 {row.Destination} 已被用作母液，保留原位。", "Muted"));
-        }
-        if (AllocationShortage(result) is { } shortage)
-            panel.Children.Add(ReviewText($"{shortage}。可先应用下列结果，缺少的瓶位仍需补齐。", "Warning", true));
-        foreach (var (original, draft) in changes)
-        {
-            static string Change(string title, string oldValue, string newValue) =>
-                string.IsNullOrWhiteSpace(oldValue) ? $"{title} 空 → {newValue}（补齐）"
-                    : $"{title} {oldValue} → {newValue}（重排）";
-            var updated = new List<string>();
-            if (original.Intermediate != draft.Intermediate)
-                updated.Add(Change("中间瓶", original.Intermediate, draft.Intermediate));
-            if (original.Destination != draft.Destination)
-                updated.Add(Change("目标瓶", original.Destination, draft.Destination));
-            var selected = original.Enabled ? "" : "（未勾选）";
-            panel.Children.Add(ReviewText($"第 {original.Number} 行{selected}　{original.Name}　{string.Join("　", updated)}"));
-        }
-        var cancel = dialog.AddAction("取消", cancel: true);
-        dialog.AddAction("确认分配", WorkbenchDialogTone.Primary).Click += (_, _) => dialog.Accept();
-        return dialog.ShowWithShade(cancel) == true;
-    }
-
     private DilutionPastePlan? ConfirmDilutionPaste(int start, IReadOnlyList<string[]> lines, string[] columns)
     {
         DilutionPastePlan Prepare(bool middle) =>

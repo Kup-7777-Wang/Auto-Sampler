@@ -47,6 +47,9 @@ internal static class InjectionValidation
         else if (method.FindValidationError() is { } methodError)
             Add(nameof(InjectionRow.Method), "进样器方法", SequenceValidationCode.InvalidMethod,
                 "进样器方法参数无效", methodError);
+        else if (method.PreWashError() is { } washError)
+            Add(nameof(InjectionRow.Method), "进样器方法", SequenceValidationCode.InvalidMethod,
+                washError, "请在进样器方法中填写正数清洗体积，保存后在本行选用更新的方法。");
 
         if (!SequenceInput.TryAcquisitionSeconds(row.AcquisitionTime, out var seconds))
         {

@@ -29,6 +29,7 @@ internal sealed partial class As160Device(string port, IAs160Transport transport
     private bool _washReceived;
     private const long MotionPending = -1;
     private long _recoverySince = needsRecovery ? Stopwatch.GetTimestamp() : 0;
+    private long _handshakeStarted;
 
     public string Port { get; } = port;
     public Version? QueryVersion { get; private set; }
@@ -49,12 +50,15 @@ internal sealed partial class As160Device(string port, IAs160Transport transport
     public long ValveSwitchTimestamp { get; private set; }
 
     public As160Status? FreshStatus => Status is { } status &&
+        status.Timestamp >= Volatile.Read(ref _handshakeStarted) &&
         Stopwatch.GetElapsedTime(status.Timestamp) <= timeouts.StatusAge ? status : null;
 
     public string[] RecentLog() => _connection.RecentLog();
 
     public async Task<Version> QueryVersionAsync(CancellationToken token)
     {
+        // A passively received pre-handshake Idle is not permission to start a new run.
+        Volatile.Write(ref _handshakeStarted, Stopwatch.GetTimestamp());
         using var exchange = await _connection.SendAsync(0xBBBB, [0x20, 0x0E], token).ConfigureAwait(false);
         Version? answer = null;
         await exchange.WaitAsync(message =>
@@ -109,14 +113,31 @@ internal sealed partial class As160Device(string port, IAs160Transport transport
             "尚未收到当前设备的空闲状态，请检查设备并等待自检完成。";
     }
 
-    public async Task InjectUntilValveSwitchedAsync(InjectionRequest request, CancellationToken token)
+    public Task InjectUntilValveSwitchedAsync(InjectionRequest request, CancellationToken token) =>
+        InjectUntilValveSwitchedAsync(request, token, null);
+
+    public async Task InjectUntilValveSwitchedAsync(InjectionRequest request, CancellationToken token,
+        Action? preWashCompleted)
     {
+        token.ThrowIfCancellationRequested();
         if (StartProblem() is { } problem)
             throw new InvalidOperationException(problem);
+        // Validate the whole injection before the first physical action, including a requested wash.
         var payload = SingleInjectionData(request);
-        Volatile.Write(ref _recoverySince, MotionPending);
         _washReceived = false;
         ValveSwitchTimestamp = 0;
+        if (request.Method.RequiresPreWash)
+        {
+            // Keep the caller's context for the row status notification. The independent wash
+            // exchange must complete (Action 02, then Idle) before the injection gets its own SN.
+            await WashAsync(1, (float)request.Method.WashVolume, channelB: false, "进样前清洗", token);
+            token.ThrowIfCancellationRequested();
+            if (StartProblem() is { } afterWash)
+                throw new InvalidOperationException(afterWash);
+            preWashCompleted?.Invoke();
+            token.ThrowIfCancellationRequested();
+        }
+        Volatile.Write(ref _recoverySince, MotionPending);
         As160Exchange? exchange = null;
         long sksTimestamp = 0;
         long nodeTimestamp = 0;
@@ -277,6 +298,10 @@ internal sealed partial class As160Device(string port, IAs160Transport transport
 
     internal static byte[] SingleInjectionData(InjectionRequest request)
     {
+        if (!Enum.IsDefined(request.Method.Wash))
+            throw new ArgumentException("无法识别洗针模式。", nameof(request));
+        if (request.Method.PreWashError() is { } washError)
+            throw new ArgumentOutOfRangeException(nameof(request), washError);
         if (request.Volume <= 0m)
             throw new ArgumentOutOfRangeException(nameof(request), "实际设备的进样量必须大于 0 µL。");
         var mode = request.Method.Injection switch

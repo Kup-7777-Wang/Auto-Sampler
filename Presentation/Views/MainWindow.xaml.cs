@@ -16,6 +16,7 @@ using Autosampler.Domain.Instruments;
 using Autosampler.Domain.Methods;
 using Autosampler.Domain.Sequences;
 using Autosampler.Infrastructure.Devices;
+using Autosampler.Infrastructure.Devices.As160;
 using Autosampler.Infrastructure.Persistence;
 using Autosampler.Presentation.Controls;
 using Microsoft.Win32;
@@ -57,7 +58,10 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     public string TrayStatusText => string.Join("  /  ", Profile.Trays.Select(tray =>
         $"{(tray.Label == "L" ? "左盘" : tray.Label == "R" ? "右盘" : tray.Label)} {tray.Positions} 位")) + $"    ·    {DeviceModeText}";
 
-    public MainWindow() : this(InstrumentProfile.Ic160, null, MethodLibraryStore.ForProfile(InstrumentProfile.Ic160.Id)) { }
+    public MainWindow() : this(InstrumentProfile.Ic160, null, MethodLibraryStore.ForProfile(InstrumentProfile.Ic160.Id))
+    {
+        EnableAs160Discovery(As160Discovery.ForSerialPorts());
+    }
 
     public MainWindow(InstrumentProfile profile, IInjectionDevice device)
         : this(profile, device, MethodLibraryStore.ForProfile(profile.Id)) { }
@@ -1014,25 +1018,35 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     private bool TrySaveMethodEditor() => HandleFile(() =>
     {
         var method = ReadMethodEditor();
-        SelectMethod(SaveToLibrary(method));
-        _savedMethodDraft = CaptureMethodDraft();
-        StatusLine.Text = $"已保存方法 {method.Name} 到默认目录。";
+        ValidateEditedMethod(method);
+        var saved = SaveToLibrary(method);
+        SelectSavedMethod(saved);
+        StatusLine.Text = $"已保存「{saved.DisplayName}」到方法库。";
     });
+
+    private void SelectSavedMethod(InjectorMethod saved)
+    {
+        var prior = _editingMethod;
+        SelectMethod(saved);
+        if (prior != saved) _priorMethodVersion = prior;
+        UpdateMethodSummary();
+    }
 
     private void ExportMethod(object sender, RoutedEventArgs e)
     {
         var method = ReadMethodEditor();
-        if (!HandleFile(() => MethodLibraryStore.Validate(method))) return;
+        if (!HandleFile(() => ValidateEditedMethod(method))) return;
         var path = ChooseSave("进样器方法", MethodLibraryStore.FileExtension, defaultName: method.Name);
         if (path is null) return;
         HandleFile(() =>
         {
             _methodLibrary.Write(path, method);
             if (_methodLibrary.ContainsFile(path))
-                RegisterMethod(method, path);
-            _savedMethodDraft = CaptureMethodDraft();
-            UpdateMethodSummary();
-            StatusLine.Text = $"已导出方法 {method.Name}。";
+                SelectSavedMethod(RegisterMethod(method, path));
+            // An external copy does not replace the version currently selected in the library.
+            StatusLine.Text = CaptureMethodDraft() != _savedMethodDraft
+                ? $"已导出「{method.Name}」。要在进样表中选用这些修改，请保存到方法库。"
+                : $"已导出「{method.Name}」。";
         });
     }
 
@@ -1043,6 +1057,13 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             Directory.CreateDirectory(MethodDirectory);
             using var process = Process.Start(new ProcessStartInfo(MethodDirectory) { UseShellExecute = true });
         });
+    }
+
+    private static void ValidateEditedMethod(InjectorMethod method)
+    {
+        MethodLibraryStore.Validate(method);
+        if (method.PreWashError() is { } error)
+            throw new InvalidDataException(error);
     }
 
     private InjectorMethod ReadMethodEditor()

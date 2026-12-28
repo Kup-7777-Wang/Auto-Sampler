@@ -370,36 +370,30 @@ public partial class MainWindow
     private void AllocateDilutionBottles(bool reassign)
     {
         if (_dilutionDispatched || DilutionGrid.IsReadOnly || !SequenceGridEditing.Commit(DilutionGrid)) return;
-        if (!_dilutionSettings.Confirmed || !(_dilutionSettings.AllocateIntermediate || _dilutionSettings.AllocateTarget))
-        {
-            StatusLine.Text = "请先在瓶位设置中启用自动分配，并确认可用空瓶区域。";
-            return;
-        }
         if (_dilutionRefreshQueued) RefreshDilution();
-        var drafts = Dilutions.Select(row => row.CopyForPreview()).ToArray();
-        var result = _dilutionBottles.Allocate(drafts, CurrentAllocationSettings(), reassign);
-        var changed = Dilutions.Zip(drafts).Where(pair => pair.First.Intermediate != pair.Second.Intermediate ||
-            pair.First.Destination != pair.Second.Destination).ToArray();
-        if (changed.Length == 0)
-        {
-            var shortage = AllocationShortage(result);
-            StatusLine.Text = shortage ?? (reassign
-                ? "没有可重排的变更。手动、未勾选或被引用的瓶位已保留。"
-                : "已勾选任务没有可补齐的空位，已有瓶位保持不变。");
-            if (shortage is not null || DilutionIssueLink.IsVisible)
-            {
-                ShowDilutionDetails(true);
-                DilutionDetails.SelectedItem = DilutionResultTab;
-            }
-            return;
-        }
-        if (!ConfirmDilutionAllocation(changed, result, reassign)) return;
+        var cells = DilutionGrid.SelectedCells;
+        var selected = cells.Select(c => c.Item).OfType<DilutionRow>().ToHashSet();
+        var sourceSelection = cells.Any(c => DilutionField(c.Column) == DilutionPosition.Source);
+        var preview = BottleAllocationView.Show(this, Profile, GetCurrentMonitorWorkArea(), Dilutions,
+            selected, sourceSelection, CurrentAllocationSettings(), reassign,
+            SharedBottleNotices().Select(n => n.Label).ToArray(), out var editedSettings);
+        if (preview is null) return;
+
         SaveUndo(false);
-        foreach (var (row, draft) in changed)
+        if (editedSettings is not null) _dilutionSettings = editedSettings;
+        var changes = preview.Rows.Where(p => p.Changed).ToArray();
+        foreach (var change in changes)
+        {
+            var (row, draft) = change;
+            if (change.SourceChanged) row.Source = draft.Source;
+            if (change.FactorChanged) row.Factor = draft.Factor;
             ApplyBottleAssignments(row, draft);
+        }
+        // Do not let a queued cell refresh fill additional columns after the user reviewed this preview.
         _dilutionAllocationRows.Clear();
+        ExitDilutionPositionMode();
         RefreshDilution();
-        StatusLine.Text = $"已更新 {changed.Length} 行瓶位。" + AllocationShortage(result);
+        StatusLine.Text = $"已更新 {changes.Length} 行。可用 Ctrl+Z 撤销。请核对瓶位并计算稀释。";
     }
 
     private static void ApplyBottleAssignments(DilutionRow row, DilutionRow draft)
@@ -415,7 +409,7 @@ public partial class MainWindow
         var placeholder = Dilutions.Count == 1 && Dilutions[0] is
             { Enabled: true, Name.Length: 0, Factor.Length: 0, Source.Length: 0, Intermediate.Length: 0, Destination.Length: 0 };
         var settings = CurrentAllocationSettings();
-        if (DilutionDialog.Batch(this, Profile, settings, request =>
+        if (DilutionBatchView.Show(this, Profile, GetCurrentMonitorWorkArea(), settings, request =>
                 _dilutionBatchBuilder.Preview(request, placeholder ? [] : Dilutions, settings)) is not { CanApply: true } result)
             return;
 
@@ -434,7 +428,7 @@ public partial class MainWindow
         MarkChanged(false);
         RefreshDilution();
         SequenceGridEditing.FocusSampleName(DilutionGrid, result.Rows[0]);
-        StatusLine.Text = $"已添加 {result.Rows.Count} 条稀释任务。";
+        StatusLine.Text = $"已添加 {result.Rows.Count} 条稀释任务。可用 Ctrl+Z 撤销。";
     }
 
     private void CanPasteIntoDilutionGrid(object sender, CanExecuteRoutedEventArgs e)

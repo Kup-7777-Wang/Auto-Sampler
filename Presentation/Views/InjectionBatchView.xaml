@@ -1,0 +1,77 @@
+<UserControl x:Class="Autosampler.Presentation.Views.InjectionBatchView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    FontSize="13" Foreground="{DynamicResource TextMain}">
+  <UserControl.Resources>
+    <Style x:Key="FieldName" TargetType="TextBlock">
+      <Setter Property="VerticalAlignment" Value="Center"/>
+      <Setter Property="Foreground" Value="{DynamicResource ToolbarText}"/>
+    </Style>
+    <Style x:Key="PreviewValue" TargetType="TextBlock">
+      <Setter Property="VerticalAlignment" Value="Center"/>
+      <Setter Property="Margin" Value="7,0"/>
+      <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+      <Setter Property="ToolTip" Value="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+    </Style>
+  </UserControl.Resources>
+  <StackPanel Margin="0,10,5,12">
+    <Grid>
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="106"/><ColumnDefinition Width="*"/>
+        <ColumnDefinition Width="22"/>
+        <ColumnDefinition Width="106"/><ColumnDefinition Width="*"/>
+      </Grid.ColumnDefinitions>
+      <Grid.RowDefinitions>
+        <RowDefinition Height="40"/><RowDefinition Height="40"/>
+        <RowDefinition Height="40"/><RowDefinition Height="40"/>
+        <RowDefinition Height="40"/>
+      </Grid.RowDefinitions>
+      <TextBlock Grid.Row="0" Grid.Column="0" Style="{StaticResource FieldName}" Text="样品名称前缀"/>
+      <TextBox x:Name="Prefix" Grid.Row="0" Grid.Column="1" Height="32" AutomationProperties.Name="样品名称前缀" Text="样品"/>
+      <TextBlock Grid.Row="0" Grid.Column="3" Style="{StaticResource FieldName}" Text="起始编号"/>
+      <TextBox x:Name="FirstNumber" Grid.Row="0" Grid.Column="4" Height="32" AutomationProperties.Name="起始编号" Text="1"/>
+      <TextBlock Grid.Row="1" Grid.Column="0" Style="{StaticResource FieldName}" Text="样品数量"/>
+      <TextBox x:Name="Count" Grid.Row="1" Grid.Column="1" Height="32" AutomationProperties.Name="样品数量" Text="5"/>
+      <TextBlock Grid.Row="1" Grid.Column="3" Style="{StaticResource FieldName}" Text="每瓶进样次数"/>
+      <TextBox x:Name="Repeats" Grid.Row="1" Grid.Column="4" Height="32" AutomationProperties.Name="每瓶进样次数" Text="1"/>
+      <TextBlock Grid.Row="2" Grid.Column="0" Style="{StaticResource FieldName}" Text="起始瓶位"/>
+      <TextBox x:Name="FirstPosition" Grid.Row="2" Grid.Column="1" Height="32" AutomationProperties.Name="起始瓶位" CharacterCasing="Upper"/>
+      <TextBlock Grid.Row="2" Grid.Column="3" Style="{StaticResource FieldName}" Text="瓶位顺序"/>
+      <ComboBox x:Name="Order" Grid.Row="2" Grid.Column="4" Height="32" AutomationProperties.Name="瓶位顺序" Style="{StaticResource FormCombo}"/>
+      <TextBlock Grid.Row="3" Grid.Column="0" Style="{StaticResource FieldName}" Text="进样量 (µL)"/>
+      <TextBox x:Name="Volume" Grid.Row="3" Grid.Column="1" Height="32" AutomationProperties.Name="进样量 (µL)" Text=""/>
+      <TextBlock Grid.Row="3" Grid.Column="3" Style="{StaticResource FieldName}" Text="采集时间 (min)"/>
+      <TextBox x:Name="Minutes" Grid.Row="3" Grid.Column="4" Height="32" AutomationProperties.Name="采集时间 (min)" Text=""/>
+      <TextBlock Grid.Row="4" Grid.Column="0" Style="{StaticResource FieldName}" Text="进样器方法"/>
+      <ComboBox x:Name="Method" Grid.Row="4" Grid.Column="1" Height="32" AutomationProperties.Name="进样器方法" Style="{StaticResource FormCombo}" Grid.ColumnSpan="4" DisplayMemberPath="Label"/>
+    </Grid>
+    <CheckBox x:Name="SkipOccupied" Margin="0,8,0,12" IsChecked="True" Content="跳过已占用瓶位（含稀释表）"
+              ToolTip="取消勾选可在核对后复用进样表或稀释表瓶位。保留位不可占用。"/>
+    <Border Background="{DynamicResource Alternate}" Padding="10,8" CornerRadius="5,5,0,0" BorderBrush="{DynamicResource Line}" BorderThickness="1,1,1,0">
+      <DockPanel>
+        <TextBlock DockPanel.Dock="Right" x:Name="Duration" Foreground="{DynamicResource Muted}"/>
+        <TextBlock x:Name="Summary" FontWeight="SemiBold" Foreground="{DynamicResource Navy}"/>
+      </DockPanel>
+    </Border>
+    <Border BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="0,0,5,5">
+      <Grid>
+        <DataGrid x:Name="Preview" RowHeight="29" ColumnHeaderHeight="32" Height="179" FontSize="13"
+                  HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto"
+                  IsReadOnly="True" IsTabStop="False" CanUserResizeColumns="False" AutomationProperties.Name="进样任务预览">
+          <DataGrid.Columns>
+            <DataGridTextColumn Header="行号" Width="52" Binding="{Binding Number}" ElementStyle="{StaticResource PreviewValue}"/>
+            <DataGridTextColumn Header="样品名称" Width="1.25*" MinWidth="92" Binding="{Binding Name}" ElementStyle="{StaticResource PreviewValue}"/>
+            <DataGridTextColumn Header="样品位置" Width="84" Binding="{Binding Position}" ElementStyle="{StaticResource PreviewValue}"/>
+            <DataGridTextColumn Header="进样量 (µL)" Width="98" Binding="{Binding Volume}" ElementStyle="{StaticResource PreviewValue}"/>
+            <DataGridTextColumn Header="进样器方法" Width="1.4*" MinWidth="100" Binding="{Binding Method.DisplayName, TargetNullValue=待选, FallbackValue=待选}" ElementStyle="{StaticResource PreviewValue}"/>
+            <DataGridTextColumn Header="采集时间 (min)" Width="116" Binding="{Binding AcquisitionTime}" ElementStyle="{StaticResource PreviewValue}"/>
+          </DataGrid.Columns>
+        </DataGrid>
+        <TextBlock x:Name="EmptyMessage" VerticalAlignment="Center" HorizontalAlignment="Center" TextWrapping="Wrap"
+                   Margin="16,34,16,0" Foreground="{DynamicResource Warning}"/>
+      </Grid>
+    </Border>
+    <TextBlock x:Name="Notice" TextWrapping="Wrap" Margin="0,7,0,0" LineHeight="20" Foreground="{DynamicResource Warning}"/>
+    <CheckBox x:Name="ConfirmShared" Margin="0,8,0,0" Content="已核对复用瓶位的样品、可用液量和执行顺序"/>
+  </StackPanel>
+</UserControl>

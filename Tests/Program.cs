@@ -463,6 +463,70 @@ Verify("粘贴预览只给变更行自动分配并避让既有瓶位", () =>
     Equal("", rows[2].Intermediate);
 });
 
+Verify("批量添加初始五个样品十倍，可直接添加且无需中间瓶", () =>
+{
+    var request = new DilutionBatchRequest("样品", 1, 5, "L-1", "R-1", "10", true, false, true);
+    var preview = batch.Preview(request, [], defaults);
+    True(preview.CanAdd(false, false));
+    Equal(5, preview.Rows.Count);
+    Equal(1, preview.StageCount);
+    Equal(4500m, preview.DiluentVolume);
+    for (var i = 1; i <= 5; i++)
+    {
+        var row = preview.Rows[i - 1];
+        Equal($"样品0{i}", row.Name);
+        Equal($"L-{i}", row.Source);
+        Equal($"R-{i}", row.Destination);
+        Equal("", row.Intermediate);
+    }
+});
+
+Verify("批量输入错误明确指出字段，改回有效参数立即可添加", () =>
+{
+    var request = new DilutionBatchRequest("样品", 1, 5, "L-1", "R-1", "10", false, false, true);
+    foreach (var (input, field) in new[]
+    {
+        (request with { FirstSource = "L-81" }, "母液起始位置"),
+        (request with { FirstTarget = "" }, "目标瓶起始位置"),
+        (request with { FirstNumber = int.MaxValue }, "起始编号"),
+        (request with { Count = 0 }, "样品数量"),
+        (request with { Factor = "10001" }, "稀释倍数")
+    })
+    {
+        var invalid = batch.Preview(input, [], defaults);
+        True(invalid.Error?.Contains(field) == true && !invalid.CanAdd(true, true));
+    }
+    var corrected = batch.Preview(request with { FirstSource = " l-5 ", FirstTarget = "r-5", Descending = true }, [], defaults);
+    True(corrected.CanAdd(false, false));
+    Equal("L-1", corrected.Rows[^1].Source);
+    Equal("R-1", corrected.Rows[^1].Destination);
+});
+
+Verify("二级批量预览可单次核对中间瓶，保留原分配设置，手动模式不要求确认", () =>
+{
+    var request = new DilutionBatchRequest("样品", 1, 2, "L-1", "R-1", "101", true, false, true);
+    var automatic = batch.Preview(request, [], defaults);
+    True(automatic.RequiresIntermediateConfirmation && !automatic.CanAdd(false, false));
+    True(automatic.CanAdd(true, false) && !defaults.Confirmed);
+    Equal("L-80", automatic.Rows[0].Intermediate);
+    Equal("L-79", automatic.Rows[1].Intermediate);
+    True(batch.Preview(request, [], confirmed).CanAdd(false, false));
+    True(batch.Preview(request with { Factor = "100" }, [], defaults).CanAdd(false, false));
+    var manual = batch.Preview(request with { AutoIntermediate = false }, [], defaults);
+    True(manual.CanAdd(false, false) && manual.Rows.All(row => row.Intermediate == ""));
+});
+
+Verify("共用进样位与中间瓶分别确认，瓶位不足时不能强行添加", () =>
+{
+    var settings = defaults with { InjectionPositions = new HashSet<string> { "L-1", "L-80" } };
+    var request = new DilutionBatchRequest("样品", 1, 2, "L-1", "R-1", "200", true, false, false);
+    var shared = batch.Preview(request, [], settings);
+    True(!shared.CanAdd(false, true) && !shared.CanAdd(true, false) && shared.CanAdd(true, true));
+    Equal("L-79", shared.Rows[0].Intermediate);
+    var shortage = batch.Preview(request, [], settings with { Intermediate = new("L-78", "L-78", true) });
+    True(shortage.Error?.Contains("中间瓶") == true && !shortage.CanAdd(true, true));
+});
+
 Verify("批量添加默认避让进样表，显式共用时列出需确认的瓶位", () =>
 {
     var settings = confirmed with { InjectionPositions = new HashSet<string> { "L-1", "L-80", "R-1" } };
@@ -632,6 +696,99 @@ Verify("旧文件可读且合法中间瓶位按手动保留，新文件记录分
     {
         File.Delete(path);
     }
+});
+
+Verify("母液选区从首瓶递增，缺少倍数只预览母液，原行不变", () =>
+{
+    var rows = Enumerable.Range(1, 4).Select(i => Row(i, "", i == 1 ? "L-1" : "", target: "")).ToArray();
+    var preview = DilutionAllocationPreview.Prepare(profile, rows, rows.ToHashSet(), defaults,
+        SourceFill.Ascending, "L-1", "");
+    True(preview.CanApply && !preview.HasOutputs && !defaults.Confirmed);
+    Equal("L-1,L-2,L-3,L-4", string.Join(",", preview.Rows.Select(p => p.Source)));
+    Equal(3, preview.Rows.Count(p => p.Changed));
+    True(rows.Skip(1).All(r => r.Source == "" && r.Factor == "" && r.Destination == ""));
+});
+
+Verify("递减跨盘避开保留位、进样位和未勾选行占位", () =>
+{
+    var reserved = Row(1, "", "L-80", target: "R-1");
+    reserved.Enabled = false;
+    var settings = defaults with { Protected = new HashSet<string> { "R-2" },
+        InjectionPositions = new HashSet<string> { "L-79" } };
+    var preview = DilutionAllocationPreview.Prepare(profile,
+        [reserved, Row(2, "", "", target: ""), Row(3, "", "", target: "")], null, settings,
+        SourceFill.Descending, "R-3", "");
+    Equal("R-3,L-78", string.Join(",", preview.Rows.Select(p => p.Source)));
+    True(preview.Notes.Any(n => n.Contains("跨越")));
+});
+
+Verify("共用一瓶只补选区空白，保留已有母液、倍数及手动目标瓶", () =>
+{
+    var a = Row(1, "10", "L-4", target: "R-4");
+    var b = Row(2, "", "", target: "");
+    var c = Row(3, "", "", target: "");
+    var preview = DilutionAllocationPreview.Prepare(profile, [a, b, c], new HashSet<DilutionRow> { a, b },
+        defaults, SourceFill.Shared, "L-4", "200");
+    Equal(2, preview.Rows.Count);
+    True(!preview.Rows[0].Changed && preview.Rows[1].FactorChanged);
+    var draft = preview.Rows[1].Draft;
+    Equal("L-4", draft.Source);
+    Equal("200", draft.Factor);
+    Equal("L-80", draft.Intermediate);
+    Equal("R-1", draft.Destination);
+    Equal(BottleAssignment.Automatic, draft.DestinationAssignment);
+    Equal("", b.Factor);
+    Equal("", c.Source);
+});
+
+Verify("共用母液不能自动占用产物瓶、保留位或进样位", () =>
+{
+    var settings = defaults with { Protected = new HashSet<string> { "L-3" },
+        InjectionPositions = new HashSet<string> { "L-2" } };
+    foreach (var start in new[] { "R-1", "L-80", "L-2", "L-3", "L-81" })
+    {
+        var preview = DilutionAllocationPreview.Prepare(profile,
+            [Row(1, "200", "L-1", "L-80"), Row(2, "", "", target: "")], null, settings,
+            SourceFill.Shared, start, "10");
+        True(!preview.CanApply && preview.Error is not null);
+    }
+});
+
+Verify("补填倍数校验边界，保留已填中间瓶，母液不足不部分写入", () =>
+{
+    var row = Row(1, "", "", "L-80", "");
+    var next = Row(2, "", "", target: "");
+    DilutionAllocationPreview Preview(string start, string factor) =>
+        DilutionAllocationPreview.Prepare(profile, [row, next], null, defaults, SourceFill.Ascending, start, factor);
+    foreach (var factor in new[] { "0", "xyz", "10001", "100" })
+        True(!Preview("L-1", factor).CanApply);
+    True(Preview("L-1", "10000").CanApply);
+    True(!Preview("R-80", "200").CanApply);
+    True(row.Source == "" && row.Intermediate == "L-80" && next.Source == "");
+});
+
+Verify("先预留母液再分配空瓶，预览提示目标瓶缺口", () =>
+{
+    var rows = new[] { Row(1, "", "", target: ""), Row(2, "", "", target: "") };
+    var preview = DilutionAllocationPreview.Prepare(profile, rows, null,
+        defaults with { Target = new("R-1", "R-3", false) }, SourceFill.Ascending, "R-1", "100");
+    True(preview.HasOutputs && preview.CanApply && preview.Notes.Any(n => n.Contains("目标瓶")));
+    Equal("R-3", preview.Rows[0].Draft.Destination);
+    Equal("", preview.Rows[1].Draft.Destination);
+    True(preview.Rows.All(p => !p.MiddleChanged));
+});
+
+Verify("重新分配预览保留级联目标瓶与手动瓶，不补母液和倍数", () =>
+{
+    var a = Row(1, "10");
+    a.Assign(DilutionPosition.Destination, "R-8", BottleAssignment.Automatic);
+    var b = Row(2, "10", "R-8");
+    var c = Row(3, "", "", target: "");
+    var preview = DilutionAllocationPreview.Prepare(profile, [a, b, c], null, defaults,
+        SourceFill.Shared, "L-1", "10", reassign: true);
+    True(!preview.CanApply && preview.Notes.Any(n => n.Contains("级联")));
+    Equal("R-8", preview.Rows[0].Target);
+    Equal("R-2", preview.Rows[1].Target);
 });
 
 Console.WriteLine($"共 {passed + failed} 项，{passed} 项通过，{failed} 项失败。");

@@ -41,7 +41,8 @@ public partial class MainWindow
             InjectionMode.Partial => "部分",
             _ => "无损"
         };
-        return $"{method.DisplayName} · {mode}";
+        var wash = method.RequiresPreWash ? $"前洗 1 次 {method.WashVolume} µL" : "无前洗";
+        return $"{method.DisplayName} · {mode} · {wash}";
     }
 
     private bool ReviewInjection(IReadOnlyList<InjectionJob> jobs, bool checkOnly)
@@ -53,7 +54,10 @@ public partial class MainWindow
             panel.Children.Add(ReviewText(value, color, heading));
         Line($"{(checkOnly ? "仅检查，不下发" : UsesSimulation ? "模拟运行" : DeviceModeText)}    ·    第 {first} 行开始    ·    共 {jobs.Count} 针", "Navy", true);
         Line($"采集计时合计 {total / 60m:0.##} min，不含进样、洗针及等待设备的时间。", "Muted");
-        Line("AS160 实机使用固件默认后洗，方法中的洗针设置不下发。", "Muted");
+        var before = jobs.Where(job => job.Request.Method.RequiresPreWash).ToArray();
+        if (before.Length > 0)
+            Line($"其中 {before.Length} 针需前洗，每针进样前清洗 1 次。请核对清洗液余量及废液容器。", "Warning");
+        Line("当前实机固件固定执行后洗，方法中的清洗体积仅用于前洗。", "Muted");
         if (_injectionPath != null && InjectionCursor.NextIndex == 0)
             Line("当前文件作为新批次执行，不继承上次运行进度。", "Warning", true);
         if (_lastInterruption != null)
@@ -101,7 +105,12 @@ public partial class MainWindow
 
     private void InterruptInjection(InjectionRow row, string status, string? message = null)
     {
-        var phase = row.Status == "等待切阀" ? "切阀未确认" : "已收到切阀通知";
+        var phase = row.Status switch
+        {
+            "进样前清洗" => "前洗阶段中断，未下发进样",
+            "等待切阀" => "切阀未确认",
+            _ => "已收到切阀通知"
+        };
         _lastInterruption = $"第 {row.Number} 行 · {row.Position} · {row.Name} · {status}（{phase}）";
         row.Status = status;
         LogRunEvent(row, "中断核对", $"{phase}  {message}");
@@ -139,7 +148,7 @@ public partial class MainWindow
     {
         if (_running is null || (row != _activeInjection && row != _activeDilutionRow)) return;
         LogRunEvent(row, row.Status, row is InjectionRow { TimeProgress: not "—" } injection ? injection.TimeProgress : "");
-        if (_followExecution && row.Status is "等待切阀" or "运行中") FollowTask(row);
+        if (_followExecution && row.Status is "进样前清洗" or "等待切阀" or "运行中") FollowTask(row);
         UpdateWorkbenchStatus();
     }
 

@@ -18,7 +18,13 @@ public partial class MainWindow
     private void InitializeWorkflow()
     {
         MethodName.TextChanged += (_, _) => UpdateMethodSummary();
-        MethodWash.SelectionChanged += (_, _) => UpdateMethodSummary();
+        MethodWash.SelectionChanged += (_, e) =>
+        {
+            // Ctrl-clicking an already selected ListBox item must not clear a required mode.
+            if (MethodWash.SelectedIndex < 0 && e.RemovedItems.Count > 0)
+                MethodWash.SelectedItem = e.RemovedItems[0];
+            UpdateMethodSummary();
+        };
         MethodWashVolume.TextChanged += (_, _) => UpdateMethodSummary();
         MethodExcess.TextChanged += (_, _) => UpdateMethodSummary();
         MethodInjection.SelectionChanged += (_, _) => UpdateMethodSummary();

@@ -48,6 +48,7 @@ public partial class MainWindow
             if (_serialSettingsOpen || _diagnosticsOpen)
                 return;
 
+            await PauseSearchAsync();
             var editsCommitted = TryCommitSequenceEdits();
             var methodDirty = CaptureMethodDraft() != _savedMethodDraft;
             var changes = new List<string>();

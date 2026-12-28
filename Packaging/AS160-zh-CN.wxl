@@ -4,9 +4,9 @@
   <String Id="Title" Value="[WixBundleName]" />
   <String Id="CheckingForUpdatesLabel" Value="正在检查更新" />
   <String Id="UpdateButton" Value="更新至 [WixStdBAUpdateAvailable]" />
-  <String Id="InstallHeader" Value="欢迎安装" />
-  <String Id="InstallMessage" Value="安装程序将在此计算机上安装 [WixBundleName]。" />
-  <String Id="InstallMessageOptions" Value="点击「安装」继续，或在「选项」中选择安装目录。" />
+  <String Id="InstallHeader" Value="安装位置" />
+  <String Id="InstallMessage" Value="请核对上方目录后点击「安装」。升级时请确认原安装位置。" />
+  <String Id="InstallMessageOptions" Value="输入完整路径或点击「浏览…」选择文件夹。请使用当前用户可写的独立文件夹。" />
   <String Id="InstallVersion" Value="版本 [WixBundleVersion]" />
   <String Id="ConfirmCancelMessage" Value="确定要取消当前操作吗？" />
   <String Id="ExecuteUpgradeRelatedBundleMessage" Value="旧版本" />
@@ -15,14 +15,15 @@
   <String Id="HelpCloseButton" Value="关闭" />
   <String Id="InstallLicenseLinkText" Value="[WixBundleName] 的 &lt;a href=&quot;#&quot;&gt;许可条款&lt;/a&gt;" />
   <String Id="InstallAcceptCheckbox" Value="我同意许可条款" />
-  <String Id="InstallOptionsButton" Value="选项" />
+  <String Id="InstallOptionsButton" Value="更改安装位置…" />
   <String Id="InstallInstallButton" Value="安装" />
   <String Id="InstallCancelButton" Value="取消" />
-  <String Id="OptionsHeader" Value="安装选项" />
-  <String Id="OptionsLocationLabel" Value="安装目录" />
-  <String Id="OptionsBrowseButton" Value="浏览" />
+  <String Id="OptionsHeader" Value="更改安装位置" />
+  <String Id="OptionsLocationLabel" Value="安装文件夹" />
+  <String Id="OptionsBrowseButton" Value="浏览…" />
   <String Id="OptionsOkButton" Value="确定" />
   <String Id="OptionsCancelButton" Value="取消" />
+  <String Id="InvalidLocation" Value="请点击「更改安装位置…」，输入完整的文件夹路径。" />
   <String Id="ProgressHeader" Value="正在处理" />
   <String Id="ProgressLabel" Value="当前操作" />
   <String Id="OverallProgressPackageText" Value="正在准备…" />

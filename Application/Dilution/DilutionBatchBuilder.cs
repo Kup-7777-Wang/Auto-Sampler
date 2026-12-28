@@ -14,6 +14,11 @@ public sealed record DilutionBatchPreview(IReadOnlyList<DilutionRow> Rows, decim
     public bool CanApply => Error is null && Rows.Count != 0;
     public IReadOnlyList<string> Notices { get; init; } = [];
     public IReadOnlyList<string> SharedInjectionPositions { get; init; } = [];
+    public bool RequiresIntermediateConfirmation { get; init; }
+
+    public bool CanAdd(bool intermediateConfirmed, bool sharedConfirmed) => CanApply &&
+        (!RequiresIntermediateConfirmation || intermediateConfirmed) &&
+        (SharedInjectionPositions.Count == 0 || sharedConfirmed);
 }
 
 public sealed class DilutionBatchBuilder(InstrumentProfile profile)
@@ -26,26 +31,29 @@ public sealed class DilutionBatchBuilder(InstrumentProfile profile)
     {
         var notices = new List<string>();
         var level = _bottles.GetLevel(request.Factor, out var factor);
-        if (request.Count < 1 || request.Count > profile.Positions.Count || request.FirstNumber < 0 ||
-            (long)request.FirstNumber + request.Count - 1 > int.MaxValue)
-            return Error("样品数量或起始编号无效");
+        if (request.Count < 1 || request.Count > profile.Positions.Count)
+            return Error($"样品数量须为 1–{profile.Positions.Count} 的整数。");
+        if (request.FirstNumber < 0 || (long)request.FirstNumber + request.Count - 1 > int.MaxValue)
+            return Error("起始编号须为非负整数，末尾编号不能超过 2147483647。");
         if (level is not (DilutionLevel.Single or DilutionLevel.Double))
             return Error($"稀释倍数须为 1–{profile.MaxDilutionFactor:0}");
         if (_planner.CalculateVolumes(factor, "", null, "") is not { } volumes)
             return Error("量化后的体积超出当前仪器配置");
 
+        if (profile.ResolvePosition(request.FirstSource) is not { } firstSource)
+            return Error($"母液起始位置无效，请输入盘面瓶号，例如 {profile.Positions[0]}。");
+        if (profile.ResolvePosition(request.FirstTarget) is not { } firstTarget)
+            return Error($"目标瓶起始位置无效，请输入盘面瓶号，例如 {settings.Target.Start}。");
         var occupancy = _bottles.Scan(existing, settings.Protected);
         var reserved = new HashSet<string>(settings.Protected);
         if (request.SkipOccupied)
             reserved.UnionWith(settings.InjectionPositions);
         var sourceEnd = request.Descending ? profile.Positions[0] : profile.Positions[^1];
-        IEnumerable<string> From(string start) => new BottleRange(start, sourceEnd, request.Descending)
-            .Positions(profile).SkipWhile(position => position != profile.ResolvePosition(start));
-        var sources = Collect(request.FirstSource, "母液瓶", out var issue);
+        var sources = Collect(firstSource, "母液瓶", out var issue);
         if (issue is not null)
             return Error(issue);
         reserved.UnionWith(sources);
-        var targets = Collect(request.FirstTarget, "目标瓶", out issue);
+        var targets = Collect(firstTarget, "目标瓶", out issue);
         if (issue is not null)
             return Error(issue);
         var shared = sources.Concat(targets).Where(settings.InjectionPositions.Contains).ToArray();
@@ -71,9 +79,10 @@ public sealed class DilutionBatchBuilder(InstrumentProfile profile)
             { Notices = notices, SharedInjectionPositions = shared };
         if (level == DilutionLevel.Double && request.AutoIntermediate)
         {
-            if (!settings.Confirmed || !settings.AllocateIntermediate)
-                return preview with { Error = "请先在瓶位设置中启用中间瓶自动分配并确认空瓶区域" };
-            var allocation = _bottles.Allocate(combined, settings, onlyRows: drafts.ToHashSet());
+            // Only assign detached drafts. Consent for this preview never changes the saved bottle settings.
+            preview = preview with { RequiresIntermediateConfirmation = !settings.Confirmed || !settings.AllocateIntermediate };
+            var allocation = _bottles.Allocate(combined, settings with { Confirmed = true, AllocateIntermediate = true },
+                onlyRows: drafts.ToHashSet());
             if (allocation.Intermediate.Missing > 0)
                 return preview with { Error = Shortage("中间瓶", allocation.Intermediate, allocation.MissingIntermediateRows) };
         }
@@ -87,7 +96,7 @@ public sealed class DilutionBatchBuilder(InstrumentProfile profile)
 
         string[] Collect(string first, string fieldName, out string? error)
         {
-            var candidates = From(first).ToArray();
+            var candidates = new BottleRange(first, sourceEnd, request.Descending).Positions(profile).ToArray();
             bool IsTaken(string position) => reserved.Contains(position) || occupancy.IsUsed(position);
             var values = candidates.Where(pos => !request.SkipOccupied || !IsTaken(pos)).Take(request.Count).ToArray();
             if (request.SkipOccupied)

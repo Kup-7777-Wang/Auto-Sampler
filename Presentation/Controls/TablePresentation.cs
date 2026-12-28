@@ -44,7 +44,7 @@ public sealed class SequenceStatusToneConverter : IValueConverter
 
     public static StatusTone Classify(object? value) => value switch
     {
-        "等待切阀" or "采集中" or "等待设备完成" or "运行中" => StatusTone.Running,
+        "进样前清洗" or "等待切阀" or "采集中" or "等待设备完成" or "运行中" => StatusTone.Running,
         "已完成" or "已计算" or "正常" or "就绪" => StatusTone.Complete,
         "已停止" or "待分配" => StatusTone.Stopped,
         "未勾选" or "跳过" or "已跳过" => StatusTone.Skipped,

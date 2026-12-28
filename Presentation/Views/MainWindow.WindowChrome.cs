@@ -10,9 +10,21 @@ public partial class MainWindow
     protected override void OnSourceInitialized(EventArgs e)
     {
         base.OnSourceInitialized(e);
+        UpdateOutlineThickness(VisualTreeHelper.GetDpi(this));
         if (PresentationSource.FromVisual(this) is HwndSource source)
             source.AddHook(BoundMaximizedWindow);
     }
+
+    protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
+    {
+        base.OnDpiChanged(oldDpi, newDpi);
+        UpdateOutlineThickness(newDpi);
+    }
+
+    // Keep the outline one physical pixel wide without changing the resize hit area.
+    private void UpdateOutlineThickness(DpiScale dpi) =>
+        WindowOutline.BorderThickness = new Thickness(1 / dpi.DpiScaleX, 1 / dpi.DpiScaleY,
+            1 / dpi.DpiScaleX, 1 / dpi.DpiScaleY);
 
     private IntPtr BoundMaximizedWindow(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
     {

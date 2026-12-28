@@ -12,6 +12,13 @@ public sealed record InjectorMethod(
     [JsonIgnore]
     public string DisplayName { get; set; } = Name;
 
+    [JsonIgnore]
+    public bool RequiresPreWash => Wash is WashMode.Before or WashMode.BeforeAndAfter;
+
+    // Previously saved zero-volume methods must remain readable so the operator can correct them.
+    internal string? PreWashError() => RequiresPreWash && WashVolume <= 0
+        ? "进样前清洗体积须大于 0 µL。" : null;
+
     internal string? FindValidationError()
     {
         if (Id == Guid.Empty || string.IsNullOrWhiteSpace(Name))
