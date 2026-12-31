@@ -1,5 +1,4 @@
 using System.ComponentModel;
-using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -431,69 +430,41 @@ public partial class MainWindow
         StatusLine.Text = $"已添加 {result.Rows.Count} 条稀释任务。可用 Ctrl+Z 撤销。";
     }
 
-    private void CanPasteIntoDilutionGrid(object sender, CanExecuteRoutedEventArgs e)
+    private void PasteDilutionCells(string text)
     {
-        if (e.OriginalSource is TextBox)
-        {
-            e.ContinueRouting = true;
+        if (DilutionGrid.CurrentItem is not DilutionRow first || DilutionGrid.CurrentCell.Column is not { } column)
             return;
-        }
-        e.CanExecute = !_dilutionDispatched && !DilutionGrid.IsReadOnly && DilutionGrid.CurrentCell.IsValid;
-        e.Handled = true;
-    }
+        var lines = DilutionPaste.Parse(text);
+        var start = Dilutions.IndexOf(first);
+        if (start < 0)
+            return;
+        var columns = DilutionGrid.Columns.OrderBy(item => item.DisplayIndex)
+            .Skip(column.DisplayIndex).Select(item => item.SortMemberPath).ToArray();
+        if (ConfirmDilutionPaste(start, lines, columns) is not { } plan || !CanPasteHere(DilutionGrid))
+            return;
 
-    private void PasteIntoDilutionGrid(object sender, ExecutedRoutedEventArgs e)
-    {
-        if (e.OriginalSource is TextBox)
-            return;
-        e.Handled = true;
-        if (_dilutionDispatched || DilutionGrid.IsReadOnly || !SequenceGridEditing.Commit(DilutionGrid) ||
-            DilutionGrid.CurrentItem is not DilutionRow first || DilutionGrid.CurrentCell.Column is not { } column)
-            return;
-        try
+        SaveUndo(false);
+        for (var offset = 0; offset < plan.Drafts.Count; offset++)
         {
-            if (!Clipboard.ContainsText())
-                return;
-            var text = Clipboard.GetText();
-            if (text.Length == 0)
-                return;
-            var lines = DilutionPaste.Parse(text);
-            var start = Dilutions.IndexOf(first);
-            if (start < 0)
-                return;
-            var columns = DilutionGrid.Columns.OrderBy(item => item.DisplayIndex)
-                .Skip(column.DisplayIndex).Select(item => item.SortMemberPath).ToArray();
-            if (_dilutionRefreshQueued) RefreshDilution();
-            if (ConfirmDilutionPaste(start, lines, columns) is not { } plan)
-                return;
-
-            SaveUndo(false);
-            for (var offset = 0; offset < plan.Drafts.Count; offset++)
+            var draft = plan.Drafts[offset];
+            if (start + offset == Dilutions.Count)
             {
-                var draft = plan.Drafts[offset];
-                if (start + offset == Dilutions.Count)
-                {
-                    Dilutions.Add(draft);
-                    Attach(draft);
-                    continue;
-                }
-                var row = Dilutions[start + offset];
-                row.Enabled = draft.Enabled;
-                row.Name = draft.Name;
-                row.Source = draft.Source;
-                row.Factor = draft.Factor;
-                ApplyBottleAssignments(row, draft);
+                Dilutions.Add(draft);
+                Attach(draft);
+                continue;
             }
-            // Allocation has already run against the preview. Do not move reviewed bottles again.
-            _dilutionAllocationRows.Clear();
-            SequenceGridEditing.Renumber(Dilutions);
-            MarkChanged(false);
-            RefreshDilution();
-            StatusLine.Text = $"已粘贴 {lines.Count} 行。";
+            var row = Dilutions[start + offset];
+            row.Enabled = draft.Enabled;
+            row.Name = draft.Name;
+            row.Source = draft.Source;
+            row.Factor = draft.Factor;
+            ApplyBottleAssignments(row, draft);
         }
-        catch (ExternalException)
-        {
-            StatusLine.Text = "暂时无法读取剪贴板，请重试。";
-        }
+        // Allocation has already run against the preview. Do not move reviewed bottles again.
+        _dilutionAllocationRows.Clear();
+        SequenceGridEditing.Renumber(Dilutions);
+        MarkChanged(false);
+        RefreshDilution();
+        StatusLine.Text = $"已粘贴 {lines.Count} 行。";
     }
 }

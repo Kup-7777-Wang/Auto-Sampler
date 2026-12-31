@@ -17,6 +17,7 @@ var fixtures = new (string Name, Func<Task> Test)[]
     ("文档示例、保留字节转义、粘包、拆包和错误帧恢复", Framing),
     ("单通道三种模式、µL、左右盘和固件默认后洗", Payload),
     ("进样批量添加与前洗校验", InjectionBatchChecks.RunAsync),
+    ("进样和稀释序列粘贴 Excel 样品名称", SampleNamePasteChecks.RunAsync),
     ("版本查询 SN、等待自检和状态过期", Handshake),
     ("连接后自动查询版本并等待设备就绪", Initialize),
     ("自动识别逐口监听，跳过占用、无效状态和错 SN，锁定后等新空闲", AutoIdentify),

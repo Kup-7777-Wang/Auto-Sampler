@@ -32,6 +32,7 @@ public partial class MainWindow
         InjectionStateColumn.DisplayIndex = 4;
         foreach (var grid in new[] { InjectionGrid, DilutionGrid })
         {
+            CommandManager.AddPreviewExecutedHandler(grid, PreviewEditorPaste);
             grid.SizeChanged += (_, _) =>
             {
                 if (grid.ActualWidth < 1) return;

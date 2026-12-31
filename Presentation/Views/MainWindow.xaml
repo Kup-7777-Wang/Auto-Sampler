@@ -22,6 +22,26 @@
     <KeyBinding Command="ApplicationCommands.Help" Key="F1"/>
   </Window.InputBindings>
   <Window.Resources>
+    <DataTemplate x:Key="NamePasteHeader">
+      <TextBlock Text="样品名称" ToolTip="从 Excel 复制一列，点选起始单元格后按 Ctrl+V 粘贴样品名称。"/>
+    </DataTemplate>
+    <DataTemplate x:Key="NamePastePreview">
+      <DataGrid ItemsSource="{Binding}" IsReadOnly="True" IsTabStop="False" MaxHeight="310"
+                RowHeight="30" ColumnHeaderHeight="32" FontSize="13" Margin="0,6,0,3"
+                AutomationProperties.Name="样品名称粘贴预览">
+        <DataGrid.Resources>
+          <Style x:Key="PasteValue" TargetType="TextBlock" BasedOn="{StaticResource TableText}">
+            <Setter Property="ToolTip" Value="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+          </Style>
+        </DataGrid.Resources>
+        <DataGrid.Columns>
+          <DataGridTextColumn Header="行号" Width="58" Binding="{Binding Number}" ElementStyle="{StaticResource PasteValue}"/>
+          <DataGridTextColumn Header="原样品名称" Width="*" MinWidth="96" Binding="{Binding Before}" ElementStyle="{StaticResource PasteValue}"/>
+          <DataGridTextColumn Header="粘贴后名称" Width="*" MinWidth="96" Binding="{Binding After}" ElementStyle="{StaticResource PasteValue}"/>
+          <DataGridTextColumn Header="操作" Width="65" Binding="{Binding Action}" ElementStyle="{StaticResource PasteValue}"/>
+        </DataGrid.Columns>
+      </DataGrid>
+    </DataTemplate>
     <controls:DilutionIssuePresentConverter x:Key="DilutionIssuePresent"/>
     <Style x:Key="BottleText" TargetType="TextBlock" BasedOn="{StaticResource TableText}">
       <Setter Property="ToolTip" Value="{x:Null}"/>
@@ -314,6 +334,9 @@
                     PreviewMouseLeftButtonDown="SequenceCellLeftButtonDown"
                     PreviewMouseRightButtonDown="SelectSequenceContextTarget" ContextMenuOpening="PrepareSequenceContextMenu"
                     CurrentCellChanged="SequenceCurrentCellChanged" SelectedCellsChanged="SequenceViewSelectionChanged">
+            <DataGrid.CommandBindings>
+              <CommandBinding Command="ApplicationCommands.Paste" CanExecute="CanPasteSequence" Executed="PasteSequence"/>
+            </DataGrid.CommandBindings>
             <DataGrid.ContextMenu>
               <ContextMenu MinWidth="158">
                 <MenuItem Header="新增空白行" Click="AddBlankRow" Tag="Injection"/>
@@ -323,6 +346,7 @@
                 <Separator/>
                 <MenuItem Header="向下填充" Tag="Fill" Click="FillInjection"/>
                 <MenuItem Header="向下序列填充" Tag="Series" Click="SeriesInjection"/>
+                <MenuItem Header="粘贴样品名称" Command="ApplicationCommands.Paste" CommandTarget="{Binding PlacementTarget, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
                 <MenuItem Header="按盘面选瓶位…" Tag="Position" Click="PickInjectionPosition"/>
                 <Separator/>
                 <MenuItem Header="删除所选行" Tag="Selection" Click="DeleteInjection"/>
@@ -333,7 +357,7 @@
                                   HeaderStyle="{StaticResource CenteredHeader}" ElementStyle="{StaticResource CenteredNumber}" IsReadOnly="True" Width="50" MinWidth="50"/>
               <DataGridTemplateColumn SortMemberPath="Enabled" CellTemplate="{StaticResource EnabledCell}" Width="61" MinWidth="61"
                                       HeaderTemplate="{StaticResource EnabledHeader}" HeaderStyle="{StaticResource CenteredHeader}" Header="勾选"/>
-              <DataGridTextColumn Header="样品名称" Binding="{Binding Name}" ElementStyle="{StaticResource TableText}" Width="1.2*" MinWidth="94"/>
+              <DataGridTextColumn Header="样品名称" HeaderTemplate="{StaticResource NamePasteHeader}" SortMemberPath="Name" Binding="{Binding Name}" ElementStyle="{StaticResource TableText}" Width="1.2*" MinWidth="94"/>
               <DataGridTextColumn Header="进样量 (µL)" Binding="{Binding Volume}" SortMemberPath="Volume"
                                   CellStyle="{StaticResource InjectionValidationCell}" HeaderStyle="{StaticResource CenteredHeader}"
                                   ElementStyle="{StaticResource CenteredNumber}" EditingElementStyle="{StaticResource CenteredCellEditor}" Width="98" MinWidth="98"/>
@@ -467,7 +491,7 @@
                           BeginningEdit="BeginDilutionCellEdit" PreparingCellForEdit="PrepareDilutionCellEdit"
                           CellEditEnding="EndDilutionCellEdit" LostKeyboardFocus="DilutionFocusLeft">
                   <DataGrid.CommandBindings>
-                    <CommandBinding Command="ApplicationCommands.Paste" CanExecute="CanPasteIntoDilutionGrid" Executed="PasteIntoDilutionGrid"/>
+                    <CommandBinding Command="ApplicationCommands.Paste" CanExecute="CanPasteSequence" Executed="PasteSequence"/>
                   </DataGrid.CommandBindings>
                   <DataGrid.ContextMenu>
                     <ContextMenu MinWidth="158">
@@ -478,7 +502,7 @@
                       <MenuItem Header="向下填充" Tag="Fill" Click="FillDilution"/>
                       <MenuItem Header="向下序列填充" Tag="Fill" Click="SeriesDilution"/>
                       <MenuItem Header="复制" Command="ApplicationCommands.Copy" CommandTarget="{Binding PlacementTarget, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
-                      <MenuItem Header="粘贴" Command="ApplicationCommands.Paste" CommandTarget="{Binding PlacementTarget, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
+                      <MenuItem Header="粘贴" ToolTip="在样品名称列可粘贴 Excel 中的一列名称，也可按原列顺序粘贴多列稀释数据。" Command="ApplicationCommands.Paste" CommandTarget="{Binding PlacementTarget, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
                       <MenuItem Header="按盘面选瓶位…" Tag="Position" Click="PickDilutionPosition"/>
                       <MenuItem x:Name="BottleLockMenu" Header="锁定瓶位" Click="ToggleBottleLock" Visibility="Collapsed"/>
                       <Separator/>
@@ -491,7 +515,7 @@
                 <DataGridTemplateColumn Header="勾选" SortMemberPath="Enabled" CellTemplate="{StaticResource EnabledCell}"
                                         HeaderTemplate="{StaticResource EnabledHeader}" HeaderStyle="{StaticResource CenteredHeader}"
                                         ClipboardContentBinding="{Binding Enabled}" Width="61" MinWidth="61"/>
-                <DataGridTextColumn Header="样品名称" SortMemberPath="Name" Binding="{Binding Name}" ElementStyle="{StaticResource TableText}" Width="1.25*" MinWidth="82"/>
+                <DataGridTextColumn Header="样品名称" HeaderTemplate="{StaticResource NamePasteHeader}" SortMemberPath="Name" Binding="{Binding Name}" ElementStyle="{StaticResource TableText}" Width="1.25*" MinWidth="82"/>
                 <DataGridTextColumn Header="母液位置" SortMemberPath="Source" Binding="{Binding Source, UpdateSourceTrigger=Explicit}"
                                     Width=".9*" MinWidth="73" ElementStyle="{StaticResource TableText}">
                   <DataGridTextColumn.CellStyle>
