@@ -10,7 +10,7 @@
     <AssemblyName>IonAutosampler</AssemblyName>
     <Product>AS160自动进样器</Product>
     <AssemblyTitle>$(Product)</AssemblyTitle>
-    <Version>1.0.8</Version>
+    <Version>1.0.9</Version>
     <ApplicationIcon>Presentation/Assets/AS160.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
